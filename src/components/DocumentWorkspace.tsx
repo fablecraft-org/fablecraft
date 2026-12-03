@@ -17,13 +17,13 @@ import { promptForExportPath, promptForMarkdownImportPath } from "../app/documen
 import { readTextFileAtPath, writeTextFileAtPath } from "../storage/textFiles";
 import { ensureFableExtension, fileStem } from "../storage/filePaths";
 import { arrangeWritingStage, writingViewport } from "../domain/document/writingLayout";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type WheelEvent as ReactWheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type WheelEvent as ReactWheelEvent } from "react";
 import { CardEditor } from "./CardEditor";
 import { OverlayShell } from "./OverlayShell";
 import { TreeCardButton } from "./TreeCardButton";
 import { useCardNavigationMotion } from "./useCardNavigationMotion";
 import { CardIdentity } from "./CardIdentity";
-import { referenceTree } from "../domain/document/references";
+import { referenceTree, type AppearanceStep } from "../domain/document/references";
 import { buildDescendantCountMap } from "../domain/document/descendantCounts";
 import { buildCardNumberMap } from "../domain/document/cardNumbers";
 import {
@@ -75,7 +75,7 @@ import { createInteractionStore, useInteractionStore } from "../state/interactio
 import { useSettingsStore } from "../state/settingsStore";
 import {
   writingLayoutTokens, writingTypography, writingZoomLevels, writingZoomTokens,
-  resolveUiMetrics, type UiPreferences, type WritingZoom,
+  resolveUiMetrics, uiTokens, type UiPreferences, type WritingZoom,
 } from "../styles/tokens";
 import type { CardNote, DocumentSnapshot } from "../domain/document/types";
 import type { DocumentSummary } from "../types/document";
@@ -413,6 +413,8 @@ export function DocumentWorkspace({
   const revealRequest = useRef(0);
   const manuscriptFileDialog = useRef(false);
   const focusRequest = useRef<WorkspacePane | null>(null);
+  // Passage links can temporarily change the active Tree card while Manuscript has focus.
+  const lastTreeSelection = useRef<{ documentId: string; cardId: string; referencePath: AppearanceStep[] | null } | null>(null);
   const splitFits = workspaceWidth >= splitMinimumWidth;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const overviewConnectorsRef = useRef<SVGSVGElement | null>(null);
@@ -445,6 +447,14 @@ export function DocumentWorkspace({
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>(historyPreview?.initialViewMode ?? "normal");
   const [manuscriptZoom, setManuscriptZoom] = useState<WritingZoom>("normal");
   const [stageOffset, setStageOffset] = useState({ x: 0, y: 0 });
+  const [treeTitleHeight, setTreeTitleHeight] = useState(0);
+  const observeTreeTitle = useCallback((element: HTMLHeadingElement) => {
+    const measure = () => setTreeTitleHeight(element.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const [cardHeights, setCardHeights] = useState<Record<string, number>>({});
   const [workspaceViewportWidth, setWorkspaceViewportWidth] = useState(() => typeof window === "undefined" ? 1440 : window.innerWidth);
   const [workspaceViewportHeight, setWorkspaceViewportHeight] =
@@ -718,9 +728,41 @@ export function DocumentWorkspace({
   }, [manuscriptEntries]);
 
   function activatePane(pane: WorkspacePane) {
+    const current = interaction.getState();
+    if (pane === "manuscript" && current.workspacePane === "tree" && current.activeCardId && activeSnapshot && !linkTarget) {
+      lastTreeSelection.current = {
+        documentId: document.documentId, cardId: current.activeCardId, referencePath: current.referencePath,
+      };
+    }
     interaction.setState({ workspacePane: pane });
     setActivePane(pane);
     if (pane === "tree") setRevealPassage(null);
+  }
+
+  function canCrossWritingPanes() {
+    return bothVisible && !readOnly && !suspendKeyboard && !historyOpen && !linkTarget &&
+      !pendingDeleteDocument && !renamingDocumentPath && !interaction.getState().workspaceDialog &&
+      mode !== "search" && mode !== "command";
+  }
+
+  function focusManuscriptFromTree() {
+    if (!canCrossWritingPanes()) return false;
+    focusRequest.current = "manuscript";
+    activatePane("manuscript");
+    return true;
+  }
+
+  function navigateLeftFromManuscript() {
+    if (!bothVisible) return returnToDirectory();
+    if (!canCrossWritingPanes()) return false;
+    const last = lastTreeSelection.current;
+    if (last?.documentId === document.documentId && activeSnapshot?.cards.some((card) => card.id === last.cardId)) {
+      if (last.referencePath) setActiveAppearance(last.referencePath);
+      else setActiveCardId(last.cardId);
+    }
+    focusRequest.current = "tree";
+    activatePane("tree");
+    return true;
   }
 
   function showLayout(next: WorkspaceLayout, focus?: WorkspacePane) {
@@ -1221,32 +1263,53 @@ export function DocumentWorkspace({
       ? ancestorsOfCard(layoutCards, activeAppearanceId!).map((card) => card.id)
       : [],
   );
+  const columnWidth = uiMetrics.cardWidth + uiMetrics.spacing;
+  const canPanToNeighbors = !disableScrollPan && uiPreferences.scrollPan !== "disabled" && uiPreferences.neighborCards !== "hidden";
+  const isCenteredDepth = (depth: number) => depth >= writing.minimumDepth && depth <= writing.maximumDepth;
   const positionedCards = activeSnapshot
     ? stageCards.filter((position) => {
         if (isOverviewMode) return true;
-        const depth = Math.round(position.x / (uiMetrics.cardWidth + uiMetrics.spacing));
         const card = layoutCardById.get(position.cardId);
-        return depth >= writing.minimumDepth && depth <= writing.maximumDepth &&
-          (position.isNeighborhood || visibleAncestorIds.has(position.cardId) ||
-            (writing.columns === 4 && Boolean(card?.parentId && directChildren.has(card.parentId))));
+        return position.isNeighborhood || visibleAncestorIds.has(position.cardId) ||
+          (writing.columns === 4 && Boolean(card?.parentId && directChildren.has(card.parentId)));
       }).map((position) => ({
         ...position,
+        inCenteredColumns: isOverviewMode || isCenteredDepth(Math.round(position.x / columnWidth)),
         x: position.x + (isOverviewMode ? 0 : writing.activeX),
         appearance: referenceLayout!.appearances.get(position.cardId)!,
         contentJson: contentsByCard.get(referenceLayout!.appearances.get(position.cardId)!.cardId) ?? EMPTY_EDITOR_DOCUMENT_JSON,
         parentId: layoutCardById.get(position.cardId)?.parentId ?? null,
       }))
     : [];
-  const columnWidth = uiMetrics.cardWidth + uiMetrics.spacing;
   const explorerCardWidth = Math.round(directoryMetrics.cardWidth / 2);
   const explorerGap = uiMetrics.spacing;
   const explorerColumnWidth = explorerCardWidth + explorerGap;
   const explorerToDocumentOffset =
     explorerCardWidth / 2 + directoryMetrics.cardWidth / 2 + explorerGap;
   const shouldShowDocumentTree = !isExplorerSelectionActive;
-  const visibleTreeCards = uiPreferences.neighborCards === "hidden" && !isOverviewMode
-    ? positionedCards.filter((card) => card.isActive)
-    : positionedCards;
+  const panRevealsColumns = canPanToNeighbors && stageOffset.x !== 0;
+  const visibleTreeCards = positionedCards.filter((card) => {
+    if (!isOverviewMode && uiPreferences.neighborCards === "hidden") return card.isActive;
+    return card.inCenteredColumns || (panRevealsColumns &&
+      Math.abs(card.x + stageOffset.x) < (workspaceViewportWidth + uiMetrics.cardWidth) / 2);
+  });
+  const cardNumbers = useMemo(() => activeSnapshot ? buildCardNumberMap(activeSnapshot) : {}, [activeSnapshot?.cards]);
+  const documentTitleText = documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name);
+  const titleCard = shouldShowDocumentTree && showTree ? visibleTreeCards.find(({ appearance }) =>
+    !appearance.isReference && (appearance.cardId === draftRootId || cardNumbers[appearance.cardId] === "A01"),
+  ) : undefined;
+  const overviewScale = isOverviewMode ? OVERVIEW_SCALE : 1;
+  const treeTitleSpace = titleCard && treeTitleHeight ? (treeTitleHeight + uiTokens.documentTitleGap) * overviewScale : 0;
+  let titleClearance = 0;
+  if (titleCard?.isActive && treeTitleSpace) {
+    const cardTop = (workspaceViewportHeight - titleCard.height) / 2 + titleCard.y;
+    const desiredTop = treeTitleSpace + writingLayoutTokens.margin;
+    const lastTopWithCardVisible = workspaceViewportHeight - layoutMetrics.cardHeight;
+    titleClearance = Math.max(0, Math.min(desiredTop, lastTopWithCardVisible) - cardTop);
+  }
+  const manuscriptTitle = (
+    <h1 className="fc-document-title fc-manuscript-document-title">{documentTitleText}</h1>
+  );
   const currentDocumentName = directory
     ? documentNameWithoutExtension(directory.currentDocumentPath)
     : documentNameWithoutExtension(document.name);
@@ -1331,13 +1394,15 @@ export function DocumentWorkspace({
   const emptyChildGap = isOverviewMode || writing.maximumDepth < 1 || !normalStageLayoutResult.emptyChildGap
     ? null : { ...normalStageLayoutResult.emptyChildGap, x: normalStageLayoutResult.emptyChildGap.x + writing.activeX };
   const overviewConnectors = isOverviewMode ? overviewLayoutResult.connectors : [];
-  const stagePanLimit = positionedCards.reduce(
+  const panCards = canPanToNeighbors && shouldShowDocumentTree ? positionedCards : positionedCards.filter((card) => card.inCenteredColumns);
+  const stagePanLimit = panCards.reduce(
     (limits, card) => ({
       x: Math.max(limits.x, Math.abs(card.x) + layoutMetrics.cardWidth),
       y: Math.max(limits.y, Math.abs(card.y) + card.height),
     }),
     { x: layoutMetrics.cardWidth, y: layoutMetrics.cardHeight },
   );
+  stagePanLimit.y += treeTitleSpace;
   if (directory && !isOverviewMode && isExplorerSelectionActive) {
     stagePanLimit.x = Math.max(
       stagePanLimit.x,
@@ -1356,9 +1421,7 @@ export function DocumentWorkspace({
     stagePanLimit.x = Math.max(stagePanLimit.x, Math.abs(emptyChildGap.x) + layoutMetrics.cardWidth);
     stagePanLimit.y = Math.max(stagePanLimit.y, Math.abs(emptyChildGap.y) + emptyChildGap.height);
   }
-  const overviewScale = isOverviewMode ? OVERVIEW_SCALE : 1;
   const isEditingSelectedCard = mode === "editing" || Boolean(draftRoot);
-  const cardNumbers = useMemo(() => activeSnapshot ? buildCardNumberMap(activeSnapshot) : {}, [activeSnapshot?.cards]);
   const descendantCounts = useMemo(() => activeSnapshot ? buildDescendantCountMap(activeSnapshot.cards) : {}, [activeSnapshot?.cards]);
   const highlightedOverviewConnectorChildIds = new Set(
     activeSnapshot && activeCardId && isOverviewMode
@@ -1381,7 +1444,7 @@ export function DocumentWorkspace({
 
   function focusCardForEditing(
     nextCardId: string | null,
-    placement: EditorFocusPlacement | null = "end",
+    placement: EditorFocusPlacement = "end",
     textInput: string | null = null,
   ) {
     if (!nextCardId || !(historyPreview?.snapshot ?? useDocumentStore.getState().snapshot)?.cards.some((card) => card.id === nextCardId)) {
@@ -2492,7 +2555,7 @@ export function DocumentWorkspace({
     document.documentId,
     viewMode,
     shouldShowDocumentTree && mode === "navigation" ? activeAppearanceId : null,
-    visibleTreeCards,
+    titleClearance ? visibleTreeCards.map((card) => ({ ...card, y: card.y + titleClearance })) : visibleTreeCards,
     stageOffset,
     overviewConnectorsRef,
   );
@@ -3036,6 +3099,8 @@ export function DocumentWorkspace({
           exitTreeEditor();
         } else if (event.key === "ArrowLeft" && !event.shiftKey) {
           if (returnToDirectory()) event.preventDefault();
+        } else if (event.key === "ArrowRight" && !event.shiftKey && !event.repeat) {
+          if (focusManuscriptFromTree()) event.preventDefault();
         } else if (event.key === "Enter") {
           event.preventDefault();
           setPendingEditorFocusPlacement("start");
@@ -3060,7 +3125,7 @@ export function DocumentWorkspace({
 
       if (event.key === "Enter") {
         event.preventDefault();
-        focusCardForEditing(currentCardId, null);
+        focusCardForEditing(currentCardId);
         return;
       }
 
@@ -3216,6 +3281,9 @@ export function DocumentWorkspace({
       if (!nextCardId) {
         if (event.key === "ArrowLeft" && selectedCard?.parentId === null && returnToDirectory()) {
           event.preventDefault();
+        } else if (event.key === "ArrowRight" && !event.altKey && !event.repeat && !activeAppearance?.missing &&
+          focusManuscriptFromTree()) {
+          event.preventDefault();
         }
         return;
       }
@@ -3257,6 +3325,7 @@ export function DocumentWorkspace({
     referencePath,
     activeAppearanceId,
     activeSnapshot,
+    bothVisible,
     draftRoot,
     applyNavigationChange,
     directory,
@@ -3269,6 +3338,7 @@ export function DocumentWorkspace({
     activeFolderIndex,
     explorerSelection,
     linkTarget,
+    historyOpen,
     viewMode,
     mode,
     previewDirectoryEntries,
@@ -3725,7 +3795,7 @@ export function DocumentWorkspace({
               left: `calc(50% + ${emptyChildGap.x + stageOffset.x}px)`,
               minHeight: `${emptyChildGap.height}px`,
               opacity: "1",
-              top: `calc(50% + ${emptyChildGap.y + stageOffset.y}px)`,
+              top: `calc(50% + ${emptyChildGap.y + stageOffset.y + titleClearance}px)`,
               transform: "translate(-50%, -50%)",
               zIndex: 0,
             }}
@@ -3739,7 +3809,7 @@ export function DocumentWorkspace({
             data-testid="overview-connectors"
             ref={overviewConnectorsRef}
             style={{
-              transform: `translate(${stageOffset.x}px, ${stageOffset.y}px)`,
+              transform: `translate(${stageOffset.x}px, ${stageOffset.y + titleClearance}px)`,
               zIndex: 0,
             }}
           >
@@ -3774,12 +3844,10 @@ export function DocumentWorkspace({
         ) : null}
         {shouldShowDocumentTree ? visibleTreeCards.map((card) => {
           const displayX = card.x + stageOffset.x;
-          const displayY = card.y + stageOffset.y;
-          const isDocumentTitleCard = !card.appearance.isReference &&
-            (card.appearance.cardId === draftRootId || cardNumbers[card.appearance.cardId] === "A01");
-          const documentTitle = isDocumentTitleCard ? (
-            <h1 className="fc-document-title" data-testid="document-title">
-              {documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name)}
+          const displayY = card.y + stageOffset.y + titleClearance;
+          const documentTitle = card === titleCard ? (
+            <h1 className="fc-document-title fc-tree-document-title" data-testid="document-title" ref={observeTreeTitle}>
+              {documentTitleText}
             </h1>
           ) : null;
           const activeCardOverflowsViewport =
@@ -3811,7 +3879,10 @@ export function DocumentWorkspace({
                         if (window.getSelection()?.isCollapsed !== false) stageRef.current?.focus({ preventScroll: true });
                         return;
                       }
-                      if (!isEditingSelectedCard) setStageOffset({ x: 0, y: 0 });
+                      if (!isEditingSelectedCard) {
+                        setStageOffset({ x: 0, y: 0 });
+                        setPendingEditorFocusPlacement("end");
+                      }
                       setMode("editing");
                     }}
                     role="presentation"
@@ -3994,20 +4065,20 @@ export function DocumentWorkspace({
                           return false;
                         }
 
-                        return navigateFromEditing(
-                          firstChildCardId(activeSnapshot.cards, selectedCard.id),
-                          placement,
-                        );
+                        return navigateFromEditing(firstChildCardId(activeSnapshot.cards, selectedCard.id), placement);
                       }}
+                      onNavigatePastLeaf={() => !directChildren.size && focusManuscriptFromTree()}
                       onNavigateParent={(placement = "end") => {
                         if (!activeSnapshot) {
                           return false;
                         }
 
-                        return navigateFromEditing(
-                          parentCardId(activeSnapshot.cards, selectedCard.id),
-                          placement,
-                        );
+                        const parentId = parentCardId(activeSnapshot.cards, selectedCard.id);
+                        if (!parentId || !navigateFromEditing(parentId, placement)) return false;
+                        if (useDocumentStore.getState().snapshot?.cards.some((card) => card.id === selectedCard.id)) {
+                          rememberChild(parentId, selectedCard.id);
+                        }
+                        return true;
                       }}
                       onNavigateAbove={(placement = "end") => {
                         if (!activeSnapshot) {
@@ -4147,7 +4218,7 @@ export function DocumentWorkspace({
                         return;
                       }
                       setActiveCardId(card.appearance.cardId);
-                      setPendingEditorFocusPlacement(isOverviewMode ? null : "start");
+                      setPendingEditorFocusPlacement(isOverviewMode ? null : "end");
                       setPendingEditorTextInput(null);
                       if (readOnly) stageRef.current?.focus({ preventScroll: true });
                       if (!isOverviewMode) {
@@ -4187,10 +4258,14 @@ export function DocumentWorkspace({
           }} />
       )}
       {activeSnapshot && showManuscript && readOnly && !manuscript && (
-        <div className="fc-manuscript-pane fc-history-empty-manuscript">This snapshot has no manuscript.</div>
+        <div className="fc-manuscript-pane fc-history-empty-manuscript">
+          {manuscriptTitle}
+          <p>This snapshot has no manuscript.</p>
+        </div>
       )}
       {activeSnapshot && (!readOnly || manuscript) && (
         <ManuscriptPane key={document.documentId} readOnly={readOnly} ref={manuscriptRef} visible={showManuscript}
+          title={manuscriptTitle}
           active={activePane === "manuscript"} snapshot={activeSnapshot} entries={manuscriptEntries} labels={cardNumbers}
           reveal={revealPassage} historyAdditions={historyAdditions.manuscript}
           onActivate={() => { if (notesActive) { clearNoteFocus(); setMode("navigation"); } if (!linkTarget) activatePane("manuscript"); }}
@@ -4200,6 +4275,7 @@ export function DocumentWorkspace({
           choosingCard={Boolean(linkTarget)}
           typographyKey={`${manuscriptZoom}:${uiPreferences.font}:${uiPreferences.textSize}:${uiPreferences.lineHeight}`}
           onNavigateDirectory={returnToDirectory}
+          onNavigateLeft={navigateLeftFromManuscript}
           onLinkInvalidated={finishLinkTargetSelection} />
       )}
       {linkTarget && (

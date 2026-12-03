@@ -209,7 +209,7 @@ const uiTokens = {
     compactTop: 12,
     titleReserve: 88,
   },
-  documentTitleGap: 6,
+  documentTitleGap: 20,
   windowTitleStripHeight: 32,
   windowDragHeight: 128,
   radius: {

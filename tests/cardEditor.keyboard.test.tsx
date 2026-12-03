@@ -77,6 +77,18 @@ describe("CardEditor keyboard behavior", () => {
     document.body.innerHTML = "";
   });
 
+  it("places the caret after the last paragraph when entering with end placement", async () => {
+    const { container, props, root } = renderEditor({
+      contentJson: contentJsonForPlainText("First paragraph\n\nLast paragraph"),
+    });
+    await act(async () => { root.render(<CardEditor {...props} isEditing={false} />); });
+    const { editor } = container.querySelector(".ProseMirror") as HTMLElement & { editor: Editor };
+    await act(async () => { root.render(<CardEditor {...props} focusPlacement="end" />); });
+    expect(editor.state.selection.empty).toBe(true);
+    expect(editor.state.selection.head).toBe(editor.state.doc.content.size - 1);
+    await act(async () => { root.unmount(); });
+  });
+
   it("delegates caret reveal to the frame, coalesces selection changes, and rechecks after resize", async () => {
     const onRevealSelection = vi.fn();
     const { container, props, root } = renderEditor({ onRevealSelection, selectionViewportKey: "wide" });

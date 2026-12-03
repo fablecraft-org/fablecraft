@@ -92,6 +92,7 @@ beforeEach(() => {
     entries: [{ kind: "document", name: source.summary.name, path: source.summary.path }],
     folderName: "Fables", folderPath: "/tmp/Fables", parentFolderPath: null,
   });
+  vi.stubGlobal("scrollBy", vi.fn());
   resize(splitMinimumWidth + 220);
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -101,10 +102,33 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   container.remove();
 });
 
 describe("Manuscript workspace", () => {
+  it("shows the full document title above the blank manuscript in Both and Manuscript", async () => {
+    const title = "A long document title with Supercalifragilisticexpialidocious and room for wrapping";
+    source.summary.name = `${title}.fable`;
+    await mount();
+    await action("layout-both");
+
+    const heading = pane().querySelector("h1");
+    expect(pane().hidden).toBe(false);
+    expect(heading?.textContent).toBe(title);
+    expect(heading?.nextElementSibling?.contains(editorElement())).toBe(true);
+    expect(heading?.hasAttribute("tabindex")).toBe(false);
+    expect(editor().getText()).toBe("");
+    expect(current()).toBeNull();
+    expect(tree().querySelector('[data-testid="document-title"]')?.textContent).toBe(title);
+
+    await action("layout-manuscript");
+
+    expect(pane().hidden).toBe(false);
+    expect(pane().querySelector("h1")).toBe(heading);
+    expect(editor().getText()).toBe("");
+  });
+
   it("zooms the active pane independently while preserving manuscript focus and selection", async () => {
     source.manuscript = prose("The first line stays selected.");
     await mount();
@@ -174,6 +198,79 @@ describe("Manuscript workspace", () => {
     expect(pane().hidden).toBe(false);
     expect(document.activeElement).toBe(editorElement());
     expect(editor().state.selection.from).toBe(2);
+  });
+
+  it("edits the parent when Left is pressed from the first character of a child card", async () => {
+    for (const [cardId, text] of [["card-root", "Parent text"], ["card-a", "Child text"]] as const) {
+      source = replaceCardContent(source, { cardId, contentJson: contentJsonForPlainText(text) });
+    }
+    await mount();
+    await act(async () => useInteractionStore.getState().setActiveCardId("card-a"));
+    await act(async () => { key(document.activeElement!, "Enter"); });
+    const childEditor = document.activeElement as HTMLElement & { editor: Editor };
+    await act(async () => { childEditor.editor.commands.setTextSelection(1); });
+    await act(async () => { key(childEditor, "ArrowLeft", { shiftKey: true }); });
+    expect(useInteractionStore.getState().activeCardId).toBe("card-a");
+    await act(async () => { key(childEditor, "ArrowLeft"); });
+    expect(useInteractionStore.getState().activeCardId).toBe("card-root");
+    expect(useAppStore.getState().mode).toBe("editing");
+    const parentEditor = document.activeElement as HTMLElement & { editor: Editor };
+    expect(parentEditor.editor.getText()).toBe("Parent text");
+    expect(parentEditor.editor.state.selection.from).toBe("Parent text".length + 1);
+  });
+
+  it.each(["navigation", "editing"] as const)("crosses the split and returns to the last Tree card in %s mode", async (mode) => {
+    source = replaceCardContent(source, { cardId: "card-a", contentJson: contentJsonForPlainText("Leaf text") });
+    source.manuscript = prose("First sentence.\n\nLast paragraph.");
+    source.manuscript.passages = [{ id: manuscriptUuid(), from: 1, to: 7, targetCardIds: ["card-b"] }];
+    await mount();
+    await action("layout-both");
+    expect(split()).not.toBeNull();
+    await act(async () => { key(document.activeElement!, "ArrowRight"); });
+    expect(useInteractionStore.getState().activeCardId).toBe("card-a");
+    if (mode === "editing") {
+      await act(async () => { key(document.activeElement!, "Enter"); });
+      const leafEditor = document.activeElement as HTMLElement & { editor: Editor };
+      await act(async () => { leafEditor.editor.commands.setTextSelection(2); });
+      await act(async () => { key(leafEditor, "ArrowRight"); });
+      expect(document.activeElement).toBe(leafEditor);
+      await act(async () => { leafEditor.editor.commands.setTextSelection("Leaf text".length + 1); });
+    }
+    await act(async () => { key(document.activeElement!, "ArrowRight"); });
+    expect(document.activeElement).toBe(editorElement());
+    expect(split()).not.toBeNull();
+    const end = editor().state.doc.content.size - 1;
+    expect(editor().state.selection).toMatchObject({ anchor: end, head: end });
+    await act(async () => { editor().commands.setTextSelection(2); });
+    expect(useInteractionStore.getState().activeCardId).toBe("card-b");
+    await act(async () => { editor().commands.setTextSelection(1); });
+    await act(async () => { key(editorElement(), "ArrowLeft"); });
+    expect(split()).not.toBeNull();
+    expect(useInteractionStore.getState().activeCardId).toBe("card-a");
+    expect(useAppStore.getState().mode).toBe(mode);
+    expect(tree().contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.classList.contains("ProseMirror")).toBe(mode === "editing");
+  });
+
+  it("returns to the last manuscript caret or selection after visiting Tree", async () => {
+    source.manuscript = prose("Opening paragraph.\n\nClosing paragraph.");
+    await mount();
+    await action("layout-manuscript");
+    for (const range of [{ from: 6, to: 6 }, { from: 1, to: 1 }, { from: 2, to: 8 }]) {
+      await act(async () => { editor().commands.setTextSelection(range); });
+      await action("layout-tree");
+      await action("layout-manuscript");
+      expect(document.activeElement).toBe(editorElement());
+      expect(editor().state.selection).toMatchObject(range);
+    }
+  });
+
+  it("keeps the existing directory shortcut at the start of Manuscript when only that pane is visible", async () => {
+    await mount();
+    await action("layout-manuscript");
+    await act(async () => { key(editorElement(), "ArrowLeft"); });
+    expect(pane().hidden).toBe(true);
+    expect(container.querySelector('[data-explorer-kind="document"][data-is-active="true"]')).not.toBeNull();
   });
 
   it("returns to Tree navigation on the same card when Escape leaves editing", async () => {

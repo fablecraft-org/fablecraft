@@ -107,16 +107,17 @@ body[data-fc-runtime="web"] {
 
 .fc-document-title {
   --fc-heading-one-base: var(--fc-content-size);
+  overflow-wrap: anywhere;
+  color: var(--fc-color-text);
+  text-align: start;
+  pointer-events: none;
+  user-select: none;
+}
+
+.fc-tree-document-title {
   position: absolute;
   inset-inline: var(--fc-card-content-inset);
   inset-block-end: calc(100% + var(--fc-document-title-gap));
-  overflow: hidden;
-  color: var(--fc-color-text);
-  text-align: start;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
-  user-select: none;
 }
 
 button,
@@ -327,9 +328,14 @@ code {
   padding-top: calc(var(--fc-manuscript-top) - var(--fc-window-title-strip-height));
 }
 
-.fc-manuscript-writing, .fc-manuscript-panel {
+.fc-manuscript-writing, .fc-manuscript-panel, .fc-manuscript-document-title, .fc-history-empty-manuscript p {
   max-width: var(--fc-manuscript-prose-width);
   margin-inline: auto;
+}
+
+.fc-manuscript-pane > .fc-manuscript-document-title {
+  --fc-heading-one-base: var(--fc-manuscript-content-size);
+  margin-block-end: var(--fc-document-title-gap);
 }
 
 .fc-manuscript-writing {
@@ -670,8 +676,6 @@ code {
 
 .fc-history-empty-manuscript {
   color: var(--fc-color-muted);
-  padding: var(--fc-history-padding);
-  padding-block-start: calc(var(--fc-window-title-strip-height) + var(--fc-history-padding));
 }
 
 .fc-workspace[data-history-preview="true"] .fc-editor {

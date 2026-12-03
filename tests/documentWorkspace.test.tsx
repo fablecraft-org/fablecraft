@@ -650,6 +650,44 @@ describe("DocumentWorkspace", () => {
     await act(async () => { root.unmount(); });
   });
 
+  it("pans to a parent, grandparent, and child from a single-column stage", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 408 });
+    const snapshot = makeDocumentSnapshot();
+    snapshot.cards.push(
+      { ...snapshot.cards[1]!, id: "child", parentId: "card-a" },
+      { ...snapshot.cards[1]!, id: "grandchild", parentId: "child" },
+    );
+    useDocumentStore.getState().hydrateSnapshot(snapshot);
+    useInteractionStore.getState().setActiveCardId("child");
+    loadCurrentDocumentSnapshot.mockResolvedValue(snapshot);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => { root.render(<DocumentWorkspace document={snapshot.summary} />); });
+    const stage = container.querySelector('[data-testid="document-stage"]')!;
+    const card = (id: string) => stage.querySelector<HTMLElement>(`[data-appearance-id="${id}"]`);
+    const pan = (deltaX: number) => act(async () => {
+      stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX }));
+    });
+
+    try {
+      expect(card("card-a")).toBeNull();
+      expect(card("card-root")).toBeNull();
+      expect(card("grandchild")).toBeNull();
+      await pan(-384);
+      expect(card("card-a")?.dataset.x).toBe("0");
+      await pan(-384);
+      expect(card("card-root")?.dataset.x).toBe("0");
+      await pan(1152);
+      expect(card("grandchild")?.dataset.x).toBe("0");
+      expect(useInteractionStore.getState().activeCardId).toBe("child");
+      await pan(-384);
+      expect(card("grandchild")).toBeNull();
+      expect(card("child")?.style.left).toBe("calc(50% + 0px)");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps branch and leaf siblings in their entry column in a two-column stage", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 792 });
     const snapshot = makeDocumentSnapshot();
@@ -730,11 +768,18 @@ describe("DocumentWorkspace", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
     });
     expect(shell.style.top).toBe(`calc(50% + ${delta}px)`);
-    expect(container.querySelector<HTMLElement>('[data-testid="card-editor"]')?.dataset.focusPlacement).toBe("");
+    expect(container.querySelector<HTMLElement>('[data-testid="card-editor"]')?.dataset.focusPlacement).toBe("end");
     await act(async () => { useAppStore.getState().setMode("navigation"); });
     await act(async () => { shell.click(); });
+    const editor = () => container.querySelector<HTMLElement>('[data-testid="card-editor"]');
+    expect(editor()?.dataset.focusPlacement).toBe("end");
     expect(childY()).toBe(originalChildY);
     expect(shell.style.top).toBe("calc(50% + 0px)");
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="tree-card"]')!.click();
+    });
+    expect(useInteractionStore.getState().activeCardId).not.toBe("card-root");
+    expect(editor()?.dataset.focusPlacement).toBe("end");
     await act(async () => { root.unmount(); });
   });
 
@@ -832,6 +877,28 @@ describe("DocumentWorkspace", () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it("makes room above A01 for a wrapped title in a short Tree viewport", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
+    mockLayoutHeight((element) => element.classList.contains("fc-tree-document-title") ? 200 : 84);
+    const snapshot = makeDocumentSnapshot();
+    snapshot.summary.name = `${"A long document title ".repeat(9).trim()}.fable`;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    loadCurrentDocumentSnapshot.mockResolvedValue(snapshot);
+    useDocumentStore.getState().hydrateSnapshot(snapshot);
+    useInteractionStore.getState().setActiveCardId("card-root");
+
+    await act(async () => root.render(<DocumentWorkspace document={snapshot.summary} />));
+
+    const title = container.querySelector('[data-testid="document-title"]');
+    expect(title?.textContent).toBe(snapshot.summary.name.slice(0, -6));
+    const shell = title?.closest<HTMLElement>('[data-testid="active-card-shell"]');
+    // The title ends 20 px above the card, with 24 px of viewport clearance.
+    expect(shell?.style.top).toBe("calc(50% + 106px)");
+
+    await act(async () => root.unmount());
   });
 
   it("moves from the root card to the containing folder and shows only folders plus fable files", async () => {

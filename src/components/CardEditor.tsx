@@ -51,6 +51,7 @@ interface CardEditorProps {
   onNavigateBelow: (placement?: "start" | "end") => boolean;
   onNavigateChild: (placement?: "start" | "end") => boolean;
   onNavigateParent: (placement?: "start" | "end") => boolean;
+  onNavigatePastLeaf?: () => boolean;
   pendingTextInput?: string | null;
   onRequestNavigation: () => void;
   onNavigateDirectory?: () => boolean;
@@ -204,6 +205,7 @@ export function CardEditor({
   onNavigateBelow,
   onNavigateChild,
   onNavigateParent,
+  onNavigatePastLeaf,
   pendingTextInput = null,
   onRequestNavigation,
   onNavigateDirectory,
@@ -418,7 +420,7 @@ export function CardEditor({
         if (event.key === "ArrowLeft" && !event.shiftKey && !event.altKey &&
           currentEditor.state.selection instanceof TextSelection &&
           currentEditor.state.selection.eq(Selection.atStart(currentEditor.state.doc)) &&
-          onNavigateDirectory?.()) {
+          (onNavigateParent() || onNavigateDirectory?.())) {
           event.preventDefault();
           return true;
         }
@@ -446,7 +448,7 @@ export function CardEditor({
           }
         }
 
-        if (event.key === "ArrowRight") {
+        if (event.key === "ArrowRight" && !event.shiftKey && !event.altKey) {
           const offsets = selectionTextOffsets(currentEditor);
 
           if (
@@ -458,7 +460,7 @@ export function CardEditor({
               "right",
             )
           ) {
-            const moved = onNavigateChild();
+            const moved = onNavigateChild() || (!event.repeat && onNavigatePastLeaf?.());
 
             if (moved) {
               event.preventDefault();

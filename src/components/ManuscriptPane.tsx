@@ -3,7 +3,7 @@ import { Slice, type Node as ProseNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { CARD_CLIPBOARD_MIME_TYPE, decodeCardClipboardPayload } from "../domain/document/clipboard";
 import { EMPTY_EDITOR_DOCUMENT_JSON } from "../domain/document/editorDocument";
 import {
@@ -87,6 +87,7 @@ export interface ManuscriptPaneHandle {
 interface ManuscriptPaneProps {
   readOnly?: boolean;
   ref: Ref<ManuscriptPaneHandle>;
+  title: ReactNode;
   snapshot: DocumentSnapshot;
   active: boolean;
   visible: boolean;
@@ -96,6 +97,7 @@ interface ManuscriptPaneProps {
   historyAdditions?: readonly HistoryTextRange[];
   onActivate: () => void;
   onNavigateDirectory: () => boolean;
+  onNavigateLeft: () => boolean;
   onNotice: (message: string) => void;
   choosingCard: boolean;
   typographyKey: string;
@@ -138,6 +140,7 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
   const [matchIndex, setMatchIndex] = useState(0);
   const [selection, setCurrentSelection] = useState<Range>({ from: 1, to: 1 });
   const focusWhenReady = useRef(false);
+  const lastFocusedEditor = useRef<Editor | null>(null);
   const syncing = useRef(false);
   const documentKey = keyFor(snapshot);
   const contentJson = prose?.contentJson ?? EMPTY_EDITOR_DOCUMENT_JSON;
@@ -248,6 +251,9 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
       transformPastedHTML: (html) => html
         .replace(/<span([^>]*data-fc-card-link[^>]*)>([\s\S]*?)<\/span>/gi, "$2"),
     },
+    onFocus({ editor }) {
+      lastFocusedEditor.current = editor;
+    },
     onTransaction({ editor, transaction, appendedTransactions }) {
       if (syncing.current) return;
       if (transaction.selectionSet || transaction.docChanged || appendedTransactions.length) {
@@ -308,7 +314,13 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
   function focus() {
     if (!editor) focusWhenReady.current = true;
     else if (latest.current.readOnly) editor.view.dom.focus({ preventScroll: true });
-    else editor.view.focus();
+    else {
+      const firstVisit = lastFocusedEditor.current !== editor;
+      editor.view.focus();
+      const tr = editor.state.tr;
+      if (firstVisit) tr.setSelection(Selection.atEnd(tr.doc));
+      editor.view.dispatch(tr.scrollIntoView());
+    }
   }
 
   function clearLink(restoreSelection = false) {
@@ -543,7 +555,9 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
           const atStart = event.key === "ArrowLeft" && !event.shiftKey && !event.altKey &&
             !event.metaKey && !event.ctrlKey && selection instanceof TextSelection &&
             selection.eq(Selection.atStart(doc));
-          if ((event.key !== "Escape" && !atStart) || !props.onNavigateDirectory()) return;
+          if (event.key === "Escape") {
+            if (!props.onNavigateDirectory()) return;
+          } else if (!atStart || event.repeat || !props.onNavigateLeft()) return;
         }
         event.preventDefault();
         event.stopPropagation();
@@ -567,6 +581,7 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
           <button type="button" disabled={!matches.length} onClick={() => showMatch(matchIndex, true)}>Select result</button>
         </div>
       )}
+      {props.title}
       <div className="fc-manuscript-writing" ref={writing}>
         {(entries.length > 0 || emptyLinkedParagraph !== null) && marginBars.map(({ top, bottom }) => (
           <span key={top} aria-hidden="true" className="fc-manuscript-link-bar"
