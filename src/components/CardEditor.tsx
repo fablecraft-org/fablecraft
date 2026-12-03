@@ -1,7 +1,7 @@
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import Placeholder from "@tiptap/extension-placeholder";
 import StarterKit from "@tiptap/starter-kit";
-import { Selection, TextSelection } from "@tiptap/pm/state";
+import { Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { useEffect, useRef } from "react";
 import { trimTrailingEmptyParagraphs } from "../domain/document/content";
@@ -15,10 +15,14 @@ import { PASSAGE_ANCHOR_MARK } from "../domain/document/passageAnchors";
 import { HistoryAdditions, showHistoryAdditions, type HistoryTextRange } from "./historyAdditions";
 
 interface CardEditorProps {
+  onFinishNote?: () => void;
+  preserveRichSplit?: boolean;
+  onEditor?: (editor: Editor | null) => void;
   readOnly?: boolean;
   historyRange?: { from: number; to: number };
   historyRangeRequest?: number;
   historyAdditions?: readonly HistoryTextRange[];
+  noteAnchor?: HistoryTextRange;
   paneActive?: boolean;
   onRevealSelection?: (bounds: { top: number; bottom: number }) => void;
   selectionViewportKey?: string;
@@ -52,7 +56,7 @@ interface CardEditorProps {
   onNavigateDirectory?: () => boolean;
   onSplitAtSelection: (selectionStart: number, selectionEnd: number, richSplit?: SplitCardContent) => void;
   onUndo: () => void;
-  onUpdateContent: (contentJson: string) => void;
+  onUpdateContent: (contentJson: string, transaction: Transaction) => void;
   placeholder?: string;
 }
 
@@ -103,6 +107,7 @@ function contentAroundDivide(editor: Editor, from: number, to: number): SplitCar
   return {
     before: trimTrailingEmptyParagraphs(JSON.stringify(doc.cut(0, from).toJSON())),
     after: JSON.stringify(doc.cut(to).toJSON()),
+    divide: { from, to, afterOffset: to - doc.resolve(to).depth },
   };
 }
 
@@ -169,8 +174,12 @@ export function CardEditor({
   historyRange,
   historyRangeRequest,
   historyAdditions,
+  noteAnchor,
   paneActive = true,
   onRevealSelection,
+  onFinishNote,
+  preserveRichSplit,
+  onEditor,
   selectionViewportKey,
   cardLabels, documentId, onOpenCardLink,
   canCreateStructure,
@@ -338,6 +347,18 @@ export function CardEditor({
           return true;
         }
 
+        if (onFinishNote) {
+          if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+            event.preventDefault();
+            if (!event.repeat) onFinishNote();
+            return true;
+          }
+          if (event.key !== "Backspace" || !editorIsEffectivelyEmpty(currentEditor)) return false;
+          event.preventDefault();
+          onDeleteEmpty();
+          return true;
+        }
+
         if ((event.metaKey || event.ctrlKey) && event.key.startsWith("Arrow")) {
           return false;
         }
@@ -487,7 +508,7 @@ export function CardEditor({
 
             const offsets = selectionTextOffsets(currentEditor);
             onSplitAtSelection(offsets.start, offsets.end,
-              [PASSAGE_ANCHOR_MARK, CARD_LINK_NODE].some((type) => JSON.stringify(currentEditor.getJSON()).includes(type))
+              preserveRichSplit || [PASSAGE_ANCHOR_MARK, CARD_LINK_NODE].some((type) => JSON.stringify(currentEditor.getJSON()).includes(type))
                 ? contentAroundDivide(currentEditor, currentEditor.state.selection.from, currentEditor.state.selection.to)
                 : undefined);
             return true;
@@ -591,8 +612,8 @@ export function CardEditor({
         // The workspace owns mode transitions; this editor just keeps the caret ready.
       }
     },
-    onUpdate({ editor: nextEditor }) {
-      if (!readOnly) onUpdateContent(JSON.stringify(nextEditor.getJSON()));
+    onUpdate({ editor: nextEditor, transaction }) {
+      if (!readOnly) onUpdateContent(JSON.stringify(nextEditor.getJSON()), transaction);
       scheduleSelectionReveal(nextEditor);
     },
     onSelectionUpdate({ editor: nextEditor }) {
@@ -601,6 +622,10 @@ export function CardEditor({
   });
 
   editorRef.current = editor;
+  useEffect(() => {
+    onEditor?.(editor);
+    return () => onEditor?.(null);
+  }, [editor, onEditor]);
 
   useEffect(() => {
     if (!readOnly || !editor || !paneActive || !historyRange) return;
@@ -672,8 +697,12 @@ export function CardEditor({
   }, [contentJson, editor]);
 
   useEffect(() => {
-    if (readOnly && editor) showHistoryAdditions(editor, historyAdditions ?? []);
-  }, [editor, readOnly, historyAdditions, contentJson]);
+    if (!editor || (!readOnly && !noteAnchor)) return;
+    showHistoryAdditions(editor, readOnly ? historyAdditions ?? [] : [], noteAnchor);
+    return () => {
+      if (!editor.isDestroyed && noteAnchor) showHistoryAdditions(editor, readOnly ? historyAdditions ?? [] : []);
+    };
+  }, [editor, readOnly, historyAdditions, contentJson, noteAnchor]);
 
   useEffect(() => {
     if (!editor || !isEditing || !paneActive) {
@@ -699,7 +728,7 @@ export function CardEditor({
       if (action === "split" && canCreateStructure) {
         const offsets = selectionTextOffsets(editor);
         onSplitAtSelection(offsets.start, offsets.end,
-          [PASSAGE_ANCHOR_MARK, CARD_LINK_NODE].some((type) => JSON.stringify(editor.getJSON()).includes(type))
+          preserveRichSplit || [PASSAGE_ANCHOR_MARK, CARD_LINK_NODE].some((type) => JSON.stringify(editor.getJSON()).includes(type))
             ? contentAroundDivide(editor, editor.state.selection.from, editor.state.selection.to)
             : undefined);
       }

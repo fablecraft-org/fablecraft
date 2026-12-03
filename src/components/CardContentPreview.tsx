@@ -8,6 +8,7 @@ interface AnchorPresentation {
   activeAnchoredChildId?: string;
   onOpenAnchoredChild?: (childId: string) => void;
   historyAdditions?: readonly HistoryTextRange[];
+  noteAnchor?: HistoryTextRange;
 }
 
 interface PreviewMark {
@@ -100,19 +101,19 @@ function nodeSize(node: PreviewNode): number {
 function renderChildren(nodes: PreviewNode[], keyPrefix: string, anchors: AnchorPresentation, position: number) {
   return nodes.map((node, index) => {
     const content = renderNode(node, `${keyPrefix}-${index}`, anchors, position);
-    if (anchors.historyAdditions) position += nodeSize(node);
+    if (anchors.historyAdditions || anchors.noteAnchor) position += nodeSize(node);
     return content;
   });
 }
 
-function renderAddedText(text: string, position: number, ranges: readonly HistoryTextRange[] = []): ReactNode {
+function renderAddedText(text: string, position: number, ranges: readonly HistoryTextRange[] = [], className = historyAddedClass): ReactNode {
   const parts: ReactNode[] = [];
   let offset = 0;
   for (const { from, to } of ranges) {
     const start = Math.max(offset, from - position);
     const end = Math.min(text.length, to - position);
     if (start >= end) continue;
-    parts.push(text.slice(offset, start), <span className={historyAddedClass} key={start}>{text.slice(start, end)}</span>);
+    parts.push(text.slice(offset, start), <span className={className} key={start}>{text.slice(start, end)}</span>);
     offset = end;
   }
   return parts.length ? [...parts, text.slice(offset)] : text;
@@ -138,7 +139,8 @@ function renderNode(node: PreviewNode, key: string, anchors: AnchorPresentation,
   if (node.type === "text") {
     return (
       <Fragment key={key}>
-        {applyMarks(renderAddedText(node.text ?? "", position, anchors.historyAdditions), node.marks ?? [], anchors)}
+        {applyMarks(renderAddedText(node.text ?? "", position, anchors.noteAnchor ? [anchors.noteAnchor] : anchors.historyAdditions,
+          anchors.noteAnchor ? "fc-note-anchor" : historyAddedClass), node.marks ?? [], anchors)}
       </Fragment>
     );
   }
@@ -237,6 +239,7 @@ export function CardContentPreview({
   activeAnchoredChildId,
   onOpenAnchoredChild,
   historyAdditions,
+  noteAnchor,
 }: CardContentPreviewProps) {
   const fallbackText = contentText(contentJson);
 
@@ -260,7 +263,7 @@ export function CardContentPreview({
 
   return (
     <div className="fc-editor fc-preview text-[length:var(--fc-content-size)] leading-[var(--fc-content-line-height)] text-[var(--fc-color-text)]">
-      {renderNode(previewDocument, "root", { activeAnchoredChildId, onOpenAnchoredChild, cardLabels, onOpenCardLink, historyAdditions }, 0)}
+      {renderNode(previewDocument, "root", { activeAnchoredChildId, onOpenAnchoredChild, cardLabels, onOpenCardLink, historyAdditions, noteAnchor }, 0)}
     </div>
   );
 }

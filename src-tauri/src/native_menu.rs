@@ -19,6 +19,7 @@ const FILE_IMPORT_MARKDOWN: &str = "file.import_markdown";
 const FILE_EXPORT_MARKDOWN: &str = "file.export_markdown";
 const EDIT_UNDO: &str = "edit.undo";
 const EDIT_REDO: &str = "edit.redo";
+const NOTE_TOGGLE: &str = "note-toggle";
 const CARD_MERGE_ABOVE: &str = "card.merge_above";
 const CARD_MERGE_BELOW: &str = "card.merge_below";
 const CARD_SHIFT_UP: &str = "card.shift_up";
@@ -34,10 +35,6 @@ const TOOLS_SEARCH: &str = "tools.search";
 const TOOLS_ENABLE_CODEX: &str = "tools.enable_codex";
 const TOOLS_ENABLE_CLAUDE_DESKTOP: &str = "tools.enable_claude_desktop";
 const WINDOW_RELOAD: &str = "window.reload";
-const WINDOW_WIDE_LENS: &str = "window.wide_lens";
-const WINDOW_NORMAL: &str = "window.normal";
-const WINDOW_COMPACT: &str = "window.compact";
-const WINDOW_LARGE: &str = "window.large";
 const WINDOW_ZOOM_IN: &str = "window.zoom_in";
 const WINDOW_ZOOM_OUT: &str = "window.zoom_out";
 const HELP_SHORTCUTS: &str = "help.shortcuts";
@@ -54,8 +51,6 @@ struct MenuActionPayload<'a> {
 pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let import_manuscript_markdown = MenuItemBuilder::with_id("import-manuscript-markdown", "Import Manuscript Markdown").build(app)?;
     let export_manuscript_markdown = MenuItemBuilder::with_id("export-manuscript-markdown", "Export Manuscript Markdown").build(app)?;
-    let write_manuscript = MenuItemBuilder::with_id("write-manuscript", "Write Manuscript").build(app)?;
-    let link_manuscript_passage = MenuItemBuilder::with_id("link-manuscript-passage", "Link Manuscript Passage").build(app)?;
     let layout_tree = MenuItemBuilder::with_id("layout-tree", "Show Tree").build(app)?;
     let layout_both = MenuItemBuilder::with_id("layout-both", "Show Both").build(app)?;
     let show_history = MenuItemBuilder::with_id("show-history", "Toggle History")
@@ -143,10 +138,6 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         .accelerator("CmdOrCtrl+-")
         .build(app)?;
 
-    let wide_lens = MenuItemBuilder::with_id(WINDOW_WIDE_LENS, "Wide Lens").build(app)?;
-    let normal = MenuItemBuilder::with_id(WINDOW_NORMAL, "Normal").build(app)?;
-    let compact = MenuItemBuilder::with_id(WINDOW_COMPACT, "Compact").build(app)?;
-    let large = MenuItemBuilder::with_id(WINDOW_LARGE, "Large").build(app)?;
 
     let shortcuts = MenuItemBuilder::with_id(HELP_SHORTCUTS, "Shortcuts").build(app)?;
     let commands = MenuItemBuilder::with_id(HELP_COMMANDS, "Commands").build(app)?;
@@ -192,6 +183,24 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         .paste()
         .build()?;
 
+    let toggle_notes = MenuItemBuilder::with_id(NOTE_TOGGLE, "Toggle Notes Panel")
+        .accelerator("CmdOrCtrl+Shift+M")
+        .enabled(false)
+        .build(app)?;
+    let add_note = MenuItemBuilder::with_id("note-add", "Add Note").build(app)?;
+    let mut notes_menu = SubmenuBuilder::new(app, "Notes").item(&add_note);
+    for (id, title) in [
+        ("note-open", "Open Note"),
+        ("note-edit", "Edit Note"),
+        ("note-delete", "Delete Note"),
+        ("note-up", "Move Note Up"),
+        ("note-down", "Move Note Down"),
+        ("note-convert", "Convert Note / Child Card"),
+    ] {
+        notes_menu = notes_menu.item(&MenuItemBuilder::with_id(id, title).build(app)?);
+    }
+    let notes_menu = notes_menu.build()?;
+
     let card_menu = SubmenuBuilder::new(app, "Card")
         .item(&merge_above)
         .item(&merge_below)
@@ -206,17 +215,15 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         .item(&create_parent)
         .item(&create_above)
         .item(&create_below)
-        .build()?;
-
-    let manuscript_menu = SubmenuBuilder::new(app, "Manuscript")
-        .item(&write_manuscript)
-        .item(&link_manuscript_passage)
+        .separator()
+        .item(&notes_menu)
         .build()?;
 
     let tools_menu = SubmenuBuilder::new(app, "Tools")
         .item(&command_palette)
         .item(&search)
         .item(&show_history)
+        .item(&toggle_notes)
         .separator()
         .item(&enable_codex)
         .item(&enable_claude_desktop)
@@ -227,11 +234,6 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         .separator()
         .item(&zoom_in)
         .item(&zoom_out)
-        .separator()
-        .item(&wide_lens)
-        .item(&compact)
-        .item(&normal)
-        .item(&large)
         .separator()
         .item(&layout_tree)
         .item(&layout_both)
@@ -257,7 +259,6 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         .item(&file_menu)
         .item(&edit_menu)
         .item(&card_menu)
-        .item(&manuscript_menu)
         .item(&tools_menu)
         .item(&window_menu)
         .item(&help_menu)
@@ -266,10 +267,16 @@ pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
 
 pub fn handle_native_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().0.as_str() {
+        "note-add" => emit_action(app, "note-add"),
+        NOTE_TOGGLE => emit_action(app, NOTE_TOGGLE),
+        "note-open" => emit_action(app, "note-open"),
+        "note-edit" => emit_action(app, "note-edit"),
+        "note-delete" => emit_action(app, "note-delete"),
+        "note-up" => emit_action(app, "note-up"),
+        "note-down" => emit_action(app, "note-down"),
+        "note-convert" => emit_action(app, "note-convert"),
         "import-manuscript-markdown" => emit_action(app, "import-manuscript-markdown"),
         "export-manuscript-markdown" => emit_action(app, "export-manuscript-markdown"),
-        "write-manuscript" => emit_action(app, "write-manuscript"),
-        "link-manuscript-passage" => emit_action(app, "link-manuscript-passage"),
         "layout-tree" => emit_action(app, "layout-tree"),
         "layout-both" => emit_action(app, "layout-both"),
         "show-history" => emit_action(app, "show-history"),
@@ -301,10 +308,6 @@ pub fn handle_native_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent
         TOOLS_SEARCH => emit_action(app, "search"),
         TOOLS_ENABLE_CODEX => emit_action(app, "enable-codex"),
         TOOLS_ENABLE_CLAUDE_DESKTOP => emit_action(app, "enable-claude-desktop"),
-        WINDOW_WIDE_LENS => emit_action(app, "view-wide-lens"),
-        WINDOW_NORMAL => emit_action(app, "view-normal"),
-        WINDOW_COMPACT => emit_action(app, "view-compact"),
-        WINDOW_LARGE => emit_action(app, "view-large"),
         WINDOW_ZOOM_IN => emit_action(app, "zoom-in"),
         WINDOW_ZOOM_OUT => emit_action(app, "zoom-out"),
         HELP_GETTING_STARTED => emit_action(app, "help-getting-started"),
@@ -327,7 +330,6 @@ pub struct WorkspaceMenuState {
     manuscript: bool,
     tree_active: bool,
     split_fits: bool,
-    link: bool,
     dialog: bool,
 }
 
@@ -347,16 +349,13 @@ pub fn update_workspace_menu(app: AppHandle, state: WorkspaceMenuState) -> Resul
                     item.set_text(label).map_err(|error| error.to_string())?;
                     document && state.split_fits
                 }
-                "show-history" => state.document_open,
+                "show-history" | NOTE_TOGGLE => state.document_open,
                 "layout-tree" | "layout-manuscript" | "pane-left" | "pane-right" |
                 "import-manuscript-markdown" | TOOLS_SEARCH => document,
-                "write-manuscript" => document && !state.manuscript,
                 "export-manuscript-markdown" => manuscript,
-                "link-manuscript-passage" => manuscript && !tree && state.link,
                 FILE_EXPORT_MARKDOWN | CARD_MERGE_ABOVE | CARD_MERGE_BELOW | CARD_SHIFT_UP |
                 CARD_SHIFT_DOWN | CARD_SPLIT | CARD_CREATE_CHILD | CARD_CREATE_ANCHORED_CHILD |
-                CARD_CREATE_PARENT | CARD_CREATE_ABOVE | CARD_CREATE_BELOW | WINDOW_NORMAL |
-                WINDOW_WIDE_LENS | WINDOW_COMPACT | WINDOW_LARGE => tree,
+                CARD_CREATE_PARENT | CARD_CREATE_ABOVE | CARD_CREATE_BELOW => tree,
                 WINDOW_ZOOM_IN | WINDOW_ZOOM_OUT => document,
                 EDIT_UNDO | EDIT_REDO => document,
                 _ => continue,

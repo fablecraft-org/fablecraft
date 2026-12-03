@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { searchDocument } from "../domain/document/search";
+import { searchDocument, type SearchResult } from "../domain/document/search";
 import { OverlayShell } from "./OverlayShell";
 import type { DocumentSnapshot } from "../domain/document/types";
 
 interface SearchOverlayProps {
   onClose: () => void;
-  onJump: (cardId: string) => void;
+  onJump: (cardId: string, noteId?: string) => void;
   snapshot: DocumentSnapshot;
 }
 
@@ -38,12 +38,12 @@ export function SearchOverlay({
     });
   }, [results.length]);
 
-  function handleSubmit(cardId: string | null) {
-    if (!cardId) {
+  function handleSubmit(result?: SearchResult) {
+    if (!result) {
       return;
     }
 
-    onJump(cardId);
+    onJump(result.cardId, result.noteId);
   }
 
   return (
@@ -82,7 +82,7 @@ export function SearchOverlay({
 
             if (event.key === "Enter") {
               event.preventDefault();
-              handleSubmit(results[activeIndex]?.cardId ?? null);
+              handleSubmit(results[activeIndex]);
             }
           }}
           placeholder="Search this document"
@@ -93,11 +93,11 @@ export function SearchOverlay({
         <div className="flex max-h-[50vh] flex-col gap-2 overflow-auto">
           {query.trim().length === 0 ? (
             <p className="px-4 py-5 text-sm text-[var(--fc-color-muted)]">
-              Type to search card content. Use the arrow keys to move through the results, then press Enter to jump.
+              Type to search cards and notes. Use the arrow keys to move through the results, then press Enter to jump.
             </p>
           ) : results.length === 0 ? (
             <p className="px-4 py-5 text-sm text-[var(--fc-color-muted)]">
-              No cards in this document match “{query.trim()}”.
+              No cards or notes match “{query.trim()}”.
             </p>
           ) : (
             results.map((result, index) => {
@@ -106,8 +106,8 @@ export function SearchOverlay({
               return (
                 <button
                   className="px-4 py-3 text-left transition duration-[var(--fc-animation-ms)] ease-[var(--fc-animation-easing)]"
-                  key={result.cardId}
-                  onClick={() => handleSubmit(result.cardId)}
+                  key={result.noteId ?? result.cardId}
+                  onClick={() => handleSubmit(result)}
                   style={{
                     backgroundColor: isActive
                       ? "var(--fc-color-surface-strong)"
@@ -117,7 +117,7 @@ export function SearchOverlay({
                   type="button"
                 >
                   <p className="font-[var(--fc-font-ui)] text-xs font-semibold uppercase tracking-[0.22em] text-[var(--fc-color-muted)]">
-                    Card {result.cardLabel}
+                    {result.noteId ? "Note on" : "Card"} {result.cardLabel}
                   </p>
                   <p className="mt-2 font-[var(--fc-font-content)] text-[length:var(--fc-content-size)] leading-[var(--fc-content-line-height)] text-[var(--fc-color-text)]">
                     {result.excerpt}

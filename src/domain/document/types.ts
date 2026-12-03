@@ -33,7 +33,17 @@ export interface Manuscript {
   passages: ManuscriptPassage[];
 }
 
+export interface NoteAnchor { from: number; to: number }
+
+export interface CardNote {
+  id: string;
+  ownerId: string;
+  contentJson: string;
+  anchor: NoteAnchor | null;
+}
+
 export interface DocumentSnapshot {
+  notes?: CardNote[];
   cards: CardRecord[];
   contents: CardContentRecord[];
   manuscript?: Manuscript | null;
@@ -42,6 +52,7 @@ export interface DocumentSnapshot {
 }
 
 export interface EditableDocumentSnapshot {
+  notes?: CardNote[];
   cards: CardRecord[];
   contents: CardContentRecord[];
   documentId: string;

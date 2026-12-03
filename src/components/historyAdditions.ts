@@ -15,11 +15,18 @@ export const HistoryAdditions = Extension.create({
       state: {
         init: () => DecorationSet.empty,
         apply(transaction, current) {
-          const ranges = transaction.getMeta(key) as readonly HistoryTextRange[] | undefined;
-          if (!ranges) return transaction.docChanged ? DecorationSet.empty : current;
-          return DecorationSet.create(transaction.doc, ranges
+          const highlights = transaction.getMeta(key) as {
+            ranges: readonly HistoryTextRange[]; noteAnchor?: HistoryTextRange;
+          } | undefined;
+          if (!highlights) return transaction.docChanged ? DecorationSet.empty : current;
+          const decorations = highlights.ranges
             .filter(({ from, to }) => from < to && to <= transaction.doc.content.size)
-            .map(({ from, to }) => Decoration.inline(from, to, { class: historyAddedClass })));
+            .map(({ from, to }) => Decoration.inline(from, to, { class: historyAddedClass }));
+          const note = highlights.noteAnchor;
+          if (note && note.from < note.to && note.to <= transaction.doc.content.size) {
+            decorations.push(Decoration.inline(note.from, note.to, { class: "fc-note-anchor" }));
+          }
+          return DecorationSet.create(transaction.doc, decorations);
         },
       },
       props: { decorations: (state) => key.getState(state) },
@@ -27,6 +34,6 @@ export const HistoryAdditions = Extension.create({
   },
 });
 
-export function showHistoryAdditions(editor: Editor, ranges: readonly HistoryTextRange[]) {
-  editor.view.dispatch(editor.state.tr.setMeta(key, ranges).setMeta("addToHistory", false));
+export function showHistoryAdditions(editor: Editor, ranges: readonly HistoryTextRange[], noteAnchor?: HistoryTextRange) {
+  editor.view.dispatch(editor.state.tr.setMeta(key, { ranges, noteAnchor }).setMeta("addToHistory", false));
 }

@@ -181,4 +181,12 @@ CREATE TABLE history_timeline_state (
 );
 UPDATE revision_maintenance SET completed_at_ms = 0;
 "#,
+    r#"
+CREATE TABLE card_notes (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), payload TEXT NOT NULL);
+CREATE TRIGGER protect_card_notes_from_legacy_writers BEFORE DELETE ON cards
+WHEN EXISTS (SELECT 1 FROM card_notes)
+BEGIN
+    SELECT RAISE(ABORT, 'Update Fablecraft to edit this document with card notes');
+END;
+"#,
 ];

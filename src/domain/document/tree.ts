@@ -1,3 +1,5 @@
+import { isContentEffectivelyEmpty } from "./content";
+import { noteDocumentSize } from "./notes";
 import { EMPTY_EDITOR_DOCUMENT_JSON, NEW_CARD_EDITOR_DOCUMENT_JSON } from "./editorDocument";
 import { normalizeDocumentSnapshot } from "./serialization";
 import { cardContent, mergeCardContentJson } from "./content";
@@ -475,6 +477,15 @@ function mergeCardIntoTargetSibling(
     parentId: targetId,
   }));
 
+  const leadingId = sourceFirst ? sourceId : targetId;
+  const leadingContent = cardContent(snapshot, leadingId);
+  const offset = snapshot.notes?.some((note) => note.anchor && (note.ownerId === sourceId || note.ownerId === targetId))
+    && !isContentEffectivelyEmpty(leadingContent) ? noteDocumentSize(leadingContent) : 0;
+  const ownerNotes = (id: string) => (snapshot.notes ?? []).filter((note) => note.ownerId === id).map((note) => ({
+    ...note, ownerId: targetId, anchor: note.anchor && id !== leadingId
+      ? { from: note.anchor.from + offset, to: note.anchor.to + offset } : note.anchor,
+  }));
+
   const nextContents = upsertContentRecord(
     snapshot.contents.filter((content) => content.cardId !== sourceId),
     targetId,
@@ -500,6 +511,8 @@ function mergeCardIntoTargetSibling(
       nextChildGroup,
     ),
     contents: nextContents,
+    notes: snapshot.notes && [...snapshot.notes.filter((note) => note.ownerId !== sourceId && note.ownerId !== targetId),
+      ...ownerNotes(targetId), ...ownerNotes(sourceId)],
   });
 }
 

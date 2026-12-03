@@ -157,6 +157,15 @@ describe("History timeline and recovery", () => {
     expect(container.textContent).toContain("There are no earlier snapshots to browse.");
   });
 
+  it("shows only the centered Current label when the comparison is empty", async () => {
+    previousVisible["live-head"] = "rev-23";
+    comparisons["live-head"] = { status: "compared", changes: [] };
+    await open();
+    expect(row(0).textContent?.trim()).toBe("Current");
+    expect(row(0).classList.contains("fc-history-row-current")).toBe(true);
+    expect(container.textContent).not.toContain("No document changes");
+  });
+
   it.each([false, true])("compares Current to the next card with or without the head in the listing (%s)", async (includesHead) => {
     visibleEntries = includesHead ? [historyHead!, ...entries.slice(1, 3)] : entries.slice(1, 3);
     previousVisible["rev-23"] = "rev-22";

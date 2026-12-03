@@ -1,22 +1,6 @@
-import { EMPTY_EDITOR_DOCUMENT_JSON } from "./editorDocument";
+import { EMPTY_EDITOR_DOCUMENT_JSON, parseContent, type EditorNode } from "./editorDocument";
 import { normalizeDocumentSnapshot } from "./serialization";
 import type { CardContentRecord, DocumentSnapshot } from "./types";
-
-interface EditorNode {
-  attrs?: Record<string, unknown>;
-  content?: EditorNode[];
-  marks?: unknown[];
-  text?: string;
-  type?: string;
-}
-
-function parseContent(contentJson: string): EditorNode | null {
-  try {
-    return JSON.parse(contentJson) as EditorNode;
-  } catch {
-    return null;
-  }
-}
 
 function collectText(node: EditorNode | null): string {
   if (!node) {

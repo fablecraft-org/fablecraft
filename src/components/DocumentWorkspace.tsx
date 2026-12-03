@@ -1,3 +1,10 @@
+import { type Editor } from "@tiptap/react";
+import { isTauri } from "@tauri-apps/api/core";
+import { CardNoteBadge } from "./CardNoteBadge";
+import { CardContentPreview } from "./CardContentPreview";
+import { TimelinePanel } from "./TimelinePanel";
+import { addChildPassage, canDemoteCard, childPassageRange, insertNote, mapNoteAnchors, splitNoteAnchors } from "../domain/document/notes";
+import { isNotesToggleShortcut, type CardNoteCommand } from "./cardNoteCommands";
 import { toEditableDocumentSnapshot } from "../domain/document/serialization";
 import { confirm, save } from "@tauri-apps/plugin-dialog";
 import { ManuscriptPane, type ManuscriptPaneHandle } from "./ManuscriptPane";
@@ -38,7 +45,7 @@ import {
   replaceCardContent,
   trimTrailingEmptyParagraphs,
 } from "../domain/document/content";
-import { EMPTY_EDITOR_DOCUMENT_JSON } from "../domain/document/editorDocument";
+import { EMPTY_EDITOR_DOCUMENT_JSON, isEmptyNoteContent } from "../domain/document/editorDocument";
 import {
   firstChildCardId,
   navigationBoundaryCardId,
@@ -70,7 +77,7 @@ import {
   writingLayoutTokens, writingTypography, writingZoomLevels, writingZoomTokens,
   resolveUiMetrics, type UiPreferences, type WritingZoom,
 } from "../styles/tokens";
-import type { DocumentSnapshot } from "../domain/document/types";
+import type { CardNote, DocumentSnapshot } from "../domain/document/types";
 import type { DocumentSummary } from "../types/document";
 import type { HistoryChange } from "../storage/documentHistory";
 import type { HistoryTextRange } from "./historyAdditions";
@@ -86,7 +93,7 @@ export type HistoryEditTarget = { pane: WorkspacePane; cardId?: string };
 interface HistoryWorkspacePreview {
   snapshot: DocumentSnapshot;
   pane: WorkspacePane;
-  focus: { cardId?: string; passage?: { from: number; to: number }; cardRange?: { from: number; to: number }; request: number };
+  focus: { cardId?: string; noteId?: string; passage?: { from: number; to: number }; cardRange?: { from: number; to: number }; request: number };
   changes: readonly HistoryChange[];
   initialViewMode: WorkspaceViewMode;
   navigationRequest?: number;
@@ -114,6 +121,7 @@ interface DocumentWorkspaceProps {
   historyPane?: WorkspacePane;
   historyPaneRequest?: HistoryEditTarget & { startEditing?: boolean; keepEditing?: boolean } | null;
   historyPreview?: HistoryWorkspacePreview;
+  onNotesVisibilityChange?: (open: boolean) => void;
   onTreeViewMode?: (viewMode: WorkspaceViewMode) => void;
 }
 
@@ -134,6 +142,9 @@ const OVERVIEW_SIBLING_GAP = 18;
 const OVERVIEW_PREFERRED_SIBLING_CENTER_GAP = 148;
 const OVERVIEW_MAX_SIBLING_CENTER_GAP = 200;
 const ACTIVE_CARD_VIEWPORT_BUFFER = writingLayoutTokens.verticalInset;
+const activeHorizontalPadding = 33;
+const activeTopPadding = 40;
+const activeBottomPadding = 23;
 const RECENTER_WHEEL_SUPPRESSION_MS = 700;
 
 function estimateRichCardHeight(
@@ -143,10 +154,10 @@ function estimateRichCardHeight(
   scale: number,
 ) {
   const text = contentText(contentJson);
-
-  if (text.trim().length === 0) {
-    return metrics.cardHeight;
-  }
+  const lineHeight = (preferences.lineHeight === "relaxed" ? 32 : 28) * scale;
+  const verticalPadding = 66;
+  const minimumHeight = metrics.cardHeight;
+  if (text.trim().length === 0) return minimumHeight;
 
   const horizontalPadding = 68;
   const availableTextWidth = Math.max(1, metrics.cardWidth - horizontalPadding);
@@ -155,8 +166,6 @@ function estimateRichCardHeight(
     1,
     Math.floor(availableTextWidth / averageCharacterWidth),
   );
-  const lineHeight = (preferences.lineHeight === "relaxed" ? 32 : 28) * scale;
-  const verticalPadding = 66;
   const blockSpacing = 12;
   const lines = text.split("\n");
   const visualLineCount = lines.reduce((lineCount, line) => {
@@ -172,7 +181,7 @@ function estimateRichCardHeight(
     visualLineCount * lineHeight +
     Math.max(0, nonEmptyBlocks - 1) * blockSpacing;
 
-  return Math.max(metrics.cardHeight, Math.ceil(estimatedHeight));
+  return Math.max(minimumHeight, Math.ceil(estimatedHeight));
 }
 
 function clampStageOffset(value: number, limit: number) {
@@ -369,6 +378,7 @@ export function DocumentWorkspace({
   historyPane,
   historyPaneRequest = null,
   historyPreview,
+  onNotesVisibilityChange,
   onTreeViewMode,
 
 
@@ -407,6 +417,9 @@ export function DocumentWorkspace({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const overviewConnectorsRef = useRef<SVGSVGElement | null>(null);
   const activeCardShellRef = useRef<HTMLDivElement | null>(null);
+  const activeNoteRowRef = useRef<HTMLDivElement | null>(null);
+  const firstNotePlaceholderRef = useRef<HTMLButtonElement | null>(null);
+  const notesPanelRef = useRef<HTMLElement | null>(null);
   const cardClipboardFallbackRef = useRef<{
     payload: CardClipboardPayload;
     text: string;
@@ -493,6 +506,7 @@ export function DocumentWorkspace({
   const updateSummary = useDocumentStore((state) => state.updateSummary);
 
   function updateCardHeight(cardId: string, height: number) {
+    if (height <= 0) return;
     const normalizedHeight = Math.max(uiMetrics.cardHeight, Math.round(height));
     setCardHeights((currentHeights) =>
       currentHeights[cardId] === normalizedHeight
@@ -595,9 +609,47 @@ export function DocumentWorkspace({
   const draftRoot = !readOnly && activeSnapshot?.cards.length === 0 ? draftTree : null;
   const displayTree = draftRoot ?? activeSnapshot;
   const isOverviewMode = viewMode === "wide-lens" && explorerSelection.kind === "card" && !draftRoot;
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesActive, setNotesActive] = useState(false);
+  const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{
+    note: CardNote; adjacent?: { id: string; direction: -1 | 1 };
+  } | null>(null);
+  const draftNote = noteDraft?.note;
+  const [rememberedNotes, setRememberedNotes] = useState<Record<string, string>>({});
+  const ownerEditor = useRef<Editor | null>(null);
+  const conversions = useRef(new Map<string, { cardId: string; noteId: string }>());
   const referenceLayout = useMemo(() =>
     displayTree ? referenceTree(displayTree, draftRoot ? draftRootId : activeCardId, draftRoot ? null : referencePath) : null,
     [displayTree?.cards, displayTree?.contents, draftRoot, draftRootId, activeCardId, referencePath]);
+  const ownerAppearanceId = referenceLayout?.activeId ?? activeCardId;
+  const notes = useMemo(() => {
+    const saved = activeSnapshot?.notes ?? [];
+    return noteDraft && !saved.some((note) => note.id === noteDraft.note.id)
+      ? insertNote(saved, noteDraft.note, noteDraft.adjacent) : saved;
+  }, [activeSnapshot?.notes, noteDraft]);
+  const notesVisible = notesOpen && !historyOpen;
+  const ownerNotes = explorerSelection.kind === "card"
+    ? notes.filter((note) => note.ownerId === activeCardId) : [];
+  const focusedNote = notesVisible && notesActive ? ownerNotes.find((note) => note.id === focusedNoteId) : undefined;
+  useLayoutEffect(() => {
+    const leftOwner = focusedNoteId && !focusedNote && (explorerSelection.kind !== "card" ||
+      notes.some((note) => note.id === focusedNoteId && note.ownerId !== activeCardId));
+    if (notesActive && (historyOpen || leftOwner)) {
+      if (historyOpen && mode === "editing") setMode("navigation");
+      setNotesActive(false);
+      setFocusedNoteId(null);
+      setNoteDraft(null);
+    }
+  }, [activeCardId, explorerSelection.kind, focusedNote, focusedNoteId, historyOpen, mode, notes, notesActive, setMode]);
+  useEffect(() => {
+    if (readOnly) return;
+    setNotesOpen(false);
+    setNotesActive(false);
+    setFocusedNoteId(null);
+    setNoteDraft(null);
+    setRememberedNotes({});
+  }, [document.documentId, readOnly]);
   const activeAppearanceId = referenceLayout?.activeId ?? activeCardId;
   const activeAppearance = activeAppearanceId ? referenceLayout?.appearances.get(activeAppearanceId) : undefined;
   const isReferenceView = activeAppearance?.isReference ?? false;
@@ -873,7 +925,11 @@ export function DocumentWorkspace({
 
   useLayoutEffect(() => {
     if (!historyPreview?.focus) return;
-    const { cardId, passage, request } = historyPreview.focus;
+    const { cardId, noteId, passage, request } = historyPreview.focus;
+    const note = historyPreview.snapshot.notes?.find((entry) => entry.id === noteId);
+    setFocusedNoteId(note?.id ?? null);
+    setNotesOpen(Boolean(note));
+    setNotesActive(Boolean(note));
     if (cardId) setActiveCardId(cardId);
     if (passage) setRevealPassage({ ...passage, request });
   }, [historyPreview?.focus, setActiveCardId]);
@@ -968,7 +1024,8 @@ export function DocumentWorkspace({
         return;
       }
       if (!showManuscript || activePane !== "manuscript") return;
-      if (event.ctrlKey && !event.shiftKey && !event.metaKey && !event.altKey &&
+      const linkModifier = (event.ctrlKey && !event.metaKey) || (apple && event.metaKey && !event.ctrlKey);
+      if (linkModifier && !event.shiftKey && !event.altKey &&
         event.key.toLowerCase() === "l" && !event.repeat &&
         (event.target as Element | null)?.closest(".fc-manuscript-editor") && startLinkTargetSelection()) {
         event.preventDefault();
@@ -1084,8 +1141,9 @@ export function DocumentWorkspace({
       cancelled = true;
     };
   }, [selectedDirectoryEntry?.kind, selectedDirectoryEntry?.path]);
-  const contentsByCard = useMemo(() => new Map(activeSnapshot?.contents.map(({ cardId, contentJson }) => [cardId, contentJson])),
-    [activeSnapshot?.contents]);
+  const contentsByCard = useMemo(() => new Map([
+    ...(activeSnapshot?.contents ?? []).map(({ cardId, contentJson }) => [cardId, contentJson] as const),
+  ]), [activeSnapshot?.contents]);
   const appearanceHeights = useMemo(() => {
     const heights = new Map<string, number>();
     return Object.fromEntries(layoutCards.map((card) => {
@@ -1320,9 +1378,6 @@ export function DocumentWorkspace({
         ]
       : [],
   );
-  const activeHorizontalPadding = 33;
-  const activeTopPadding = 40;
-  const activeBottomPadding = 23;
 
   function focusCardForEditing(
     nextCardId: string | null,
@@ -1753,7 +1808,7 @@ export function DocumentWorkspace({
       pendingDeleteDocument || renamingDocumentPath || interaction.getState().workspaceDialog ||
       explorerSelection.kind !== "card") return false;
 
-    if (treePaneActive && useAppStore.getState().mode === "editing") leaveEditingMode();
+    if (treePaneActive && useAppStore.getState().mode === "editing") finishTreeCardEdit();
     if (selectedCard?.parentId === null && activeCardId) {
       rememberChild(`document:${document.path}`, activeCardId);
     }
@@ -1935,7 +1990,8 @@ export function DocumentWorkspace({
     const isEmptyEditingTarget = allowEmptyEditingTarget && mode === "editing" &&
       Boolean(currentSnapshot && activeCardId &&
         isContentEffectivelyEmpty(cardContent(currentSnapshot, activeCardId)) &&
-        !currentSnapshot.cards.some((card) => card.parentId === activeCardId));
+        !currentSnapshot.cards.some((card) => card.parentId === activeCardId) &&
+        !currentSnapshot.notes?.some((note) => note.ownerId === activeCardId));
 
     return (
       !readOnly && !suspendKeyboard &&
@@ -1948,8 +2004,356 @@ export function DocumentWorkspace({
     );
   }
 
-  function handleFrontendMenuAction(action: NativeMenuAction) {
+  useEffect(() => {
+    const reveal = (event: Event) => {
+      const noteId = (event as CustomEvent<string>).detail;
+      const note = activeSnapshot?.notes?.find((entry) => entry.id === noteId);
+      if (note && !readOnly) openNote(note);
+    };
+    window.addEventListener("fablecraft:reveal-note", reveal);
+    return () => window.removeEventListener("fablecraft:reveal-note", reveal);
+  });
+
+  function renderCardFooter(cardId: string, compact = false) {
+    return <ManuscriptBacklinks entries={backlinks.get(cardId) ?? []} onReveal={showPassage}
+      onRemove={readOnly ? undefined : (entry) => removeManuscriptBacklink(entry.id, cardId)} compact={compact} />;
+  }
+
+  function renderCardNoteBadge(cardId: string, appearanceId: string) {
+    const cardNotes = notes.filter((note) => note.ownerId === cardId && note.id !== draftNote?.id);
+    if (!cardNotes.length) return null;
+    return <CardNoteBadge count={cardNotes.length} expanded={notesVisible && ownerAppearanceId === appearanceId} onOpen={() => {
+      if (notesVisible && ownerAppearanceId === appearanceId) closeNotes();
+      else openNote(cardNotes[0]!, appearanceId);
+    }} />;
+  }
+
+  function focusTreeNavigation() {
+    setMode("navigation");
+    setPendingEditorFocusPlacement(null);
+    stageRef.current?.focus({ preventScroll: true });
+  }
+
+  function openNote(note: CardNote, appearanceId = note.ownerId, edit = false) {
+    showNotes();
+    const appearance = referenceLayout?.appearances.get(appearanceId);
+    if (appearance?.isReference) setActiveAppearance(appearance.path);
+    else if (activeCardId !== note.ownerId || isReferenceView) setActiveCardId(note.ownerId);
+    setNotesActive(true);
+    setNoteDraft((current) => current?.note.id === note.id ? current : null);
+    setRememberedNotes((current) => ({ ...current, [appearanceId]: note.id }));
+    setFocusedNoteId(note.id);
+    setPendingEditorTextInput(null);
+    setPendingEditorFocusPlacement(edit ? "end" : null);
+    setMode(edit ? "editing" : "navigation");
+    if (!edit) requestAnimationFrame(() => activeNoteRowRef.current?.focus({ preventScroll: true }));
+  }
+
+  function clearNoteFocus() {
+    setNotesActive(false);
+    setNoteDraft(null);
+    setFocusedNoteId(null);
+  }
+
+  function leaveNote() {
+    clearNoteFocus();
+    focusTreeNavigation();
+  }
+
+  function closeNotes() {
+    setNotesOpen(false);
+    if (notesActive || notesPanelHasFocus()) leaveNote();
+    onNotesVisibilityChange?.(false);
+  }
+
+  function showNotes() {
+    onNotesVisibilityChange?.(true);
+    setNotesOpen(true);
+  }
+
+  function notesPanelHasFocus() {
+    return Boolean(notesPanelRef.current?.contains(window.document.activeElement));
+  }
+
+  function startNoteDraft(ownerId: string, appearanceId: string,
+    anchor: CardNote["anchor"] = null, adjacent?: { id: string; direction: -1 | 1 }) {
+    const note = { id: randomId("note"), ownerId, contentJson: EMPTY_EDITOR_DOCUMENT_JSON, anchor };
+    setNoteDraft({ note, adjacent });
+    openNote(note, appearanceId, true);
+  }
+
+  function focusNotesPanel() {
+    showNotes();
+    setNotesActive(true);
+    setMode("navigation");
+    requestAnimationFrame(() => {
+      (firstNotePlaceholderRef.current ?? notesPanelRef.current)?.focus({ preventScroll: true });
+    });
+  }
+
+  const firstNoteOwner = !readOnly && activeCardId && ownerAppearanceId && !isExplorerSelectionActive &&
+    !activeAppearance?.missing && activeSnapshot?.cards.some((card) => card.id === activeCardId)
+    ? { cardId: activeCardId, appearanceId: ownerAppearanceId }
+    : null;
+
+  function activateNotes() {
+    if (!showTree) showLayout("tree");
+    activatePane("tree");
+    const first = ownerNotes[0];
+    if (first) openNote(first, ownerAppearanceId ?? undefined);
+    else if (firstNoteOwner) startNoteDraft(firstNoteOwner.cardId, firstNoteOwner.appearanceId);
+    else focusNotesPanel();
+  }
+
+  function updateNote(note: CardNote, contentJson: string) {
+    if (isEmptyNoteContent(contentJson)) {
+      if (draftNote?.id === note.id) return;
+      const index = ownerNotes.findIndex((entry) => entry.id === note.id);
+      const next = ownerNotes[index + 1];
+      const previous = ownerNotes[index - 1];
+      const adjacent = next ? { id: next.id, direction: -1 as const }
+        : previous ? { id: previous.id, direction: 1 as const } : undefined;
+      // Keep the blank editor available for replacement text without saving an empty note.
+      setNoteDraft({ note: { ...note, contentJson }, adjacent });
+      updateSnapshot((current) => ({ ...current, notes: current.notes?.filter((entry) => entry.id !== note.id) }));
+      return;
+    }
+    updateSnapshot((current) => {
+      const existing = current.notes ?? [];
+      return { ...current, notes: existing.some((entry) => entry.id === note.id)
+        ? existing.map((entry) => entry.id === note.id ? { ...entry, contentJson } : entry)
+        : insertNote(existing, { ...note, contentJson }, noteDraft?.adjacent) };
+    });
+    if (draftNote?.id === note.id) setNoteDraft(null);
+  }
+
+  useEffect(() => {
+    if (!activeSnapshot || readOnly) return;
+    if (focusedNoteId && !focusedNote) {
+      const conversion = conversions.current.get(focusedNoteId);
+      if (conversion && activeSnapshot.cards.some(({ id }) => id === conversion.cardId)) {
+        setFocusedNoteId(null);
+        setActiveCardId(conversion.cardId);
+        focusTreeNavigation();
+      } else if (notesVisible && notesActive && !activeSnapshot.notes?.some(({ id }) => id === focusedNoteId)) {
+        setFocusedNoteId(null);
+        if (ownerNotes[0]) openNote(ownerNotes[0], ownerAppearanceId ?? undefined);
+        else focusNotesPanel();
+      }
+    } else if (activeCardId && !activeSnapshot.cards.some(({ id }) => id === activeCardId)) {
+      const conversion = conversions.current.get(activeCardId);
+      const note = activeSnapshot.notes?.find(({ id }) => id === conversion?.noteId);
+      if (note) openNote(note);
+    } else if (notesVisible && notesActive && !focusedNoteId && ownerNotes.length) {
+      const restored = ownerNotes.find(({ id }) => id === rememberedNotes[ownerAppearanceId ?? ""]) ?? ownerNotes[0]!;
+      openNote(restored, ownerAppearanceId ?? undefined);
+    }
+  }, [activeSnapshot, activeCardId, focusedNoteId, focusedNote, notesVisible, notesActive, readOnly]);
+
+  function rememberConversion(cardId: string, noteId: string) {
+    const pair = { cardId, noteId };
+    conversions.current.set(cardId, pair);
+    conversions.current.set(noteId, pair);
+  }
+
+  function runNoteCommand(action: CardNoteCommand) {
+    if (action === "note-toggle") {
+      if (notesVisible && notesActive) closeNotes();
+      else activateNotes();
+      return;
+    }
+    if (!activeSnapshot || !activeCardId || !ownerAppearanceId || isExplorerSelectionActive ||
+      activeAppearance?.missing || activePane !== "tree") return;
+    const ownNotes = ownerNotes;
+    const preferredNote = ownNotes.find((note) => note.id === rememberedNotes[ownerAppearanceId]) ?? ownNotes[0];
+    if (action === "note-open") {
+      showNotes();
+      if (focusedNote) return;
+      if (preferredNote) openNote(preferredNote, ownerAppearanceId);
+      return;
+    }
     if (readOnly) return;
+    if (action === "note-add") {
+      const state = ownerEditor.current?.state;
+      const selection = state?.selection;
+      const anchor = mode === "editing" && !focusedNote && selection && !selection.empty &&
+        state?.doc.textBetween(selection.from, selection.to).trim()
+        ? { from: selection.from, to: selection.to } : null;
+      startNoteDraft(activeCardId, ownerAppearanceId, anchor);
+      return;
+    }
+    if (action === "note-convert") {
+      if (notesActive && !focusedNote) return;
+      if (focusedNote) {
+        const note = focusedNote;
+        if (isContentEffectivelyEmpty(note.contentJson)) return;
+        const newId = randomId("card");
+        const source = cardContent(activeSnapshot, note.ownerId);
+        const marked = note.anchor ? addChildPassage(source, newId, note.anchor) : null;
+        const promote = () => {
+          rememberConversion(newId, note.id);
+          applyNavigationChange((current) => {
+            if (!current.notes?.some((candidate) => candidate.id === note.id)) return current;
+            let next = createChildCard({ ...current, notes: current.notes.filter((candidate) => candidate.id !== note.id) }, note.ownerId, newId);
+            if (marked && cardContent(current, note.ownerId) === source) {
+              next = replaceCardContent(next, { cardId: note.ownerId, contentJson: marked });
+            }
+            return replaceCardContent(next, { cardId: newId, contentJson: note.contentJson });
+          });
+          leaveNote();
+          setActiveCardId(newId);
+        };
+        if (note.anchor && !marked) {
+          void confirm("This passage overlaps an existing child highlight or cannot hold a child highlight. Promote this note as an unanchored child?", { title: "Promote Note" })
+            .then((confirmed) => { if (confirmed) promote(); });
+        } else promote();
+      } else {
+        const ownerId = selectedCard?.parentId;
+        if (!ownerId || isAliasCard || !canDemoteCard(activeSnapshot, activeCardId)) {
+          setNotice({ tone: "error", message: "Choose a non-root card with no children, notes, or incoming links." });
+          return;
+        }
+        const contentJson = cardContent(activeSnapshot, activeCardId);
+        if (isEmptyNoteContent(contentJson)) {
+          setNotice({ tone: "error", message: "Add text to the card before converting it to a note." });
+          return;
+        }
+        const note = { id: randomId("note"), ownerId, contentJson,
+          anchor: childPassageRange(cardContent(activeSnapshot, ownerId), activeCardId) };
+        rememberConversion(activeCardId, note.id);
+        applyNavigationChange((current) => ({
+          ...deleteCardSubtree(current, activeCardId), notes: [...(current.notes ?? []), note],
+        }));
+        openNote(note);
+      }
+      return;
+    }
+    if (!focusedNote) return;
+    const index = ownNotes.indexOf(focusedNote);
+    if (action === "note-edit") openNote(focusedNote, ownerAppearanceId, true);
+    if (action === "note-delete") {
+      if (draftNote?.id !== focusedNote.id) {
+        applyNavigationChange((current) => ({ ...current,
+          notes: current.notes?.filter((note) => note.id !== focusedNote.id),
+        }));
+      }
+      setNoteDraft(null);
+      const next = ownNotes[index + 1] ?? ownNotes[index - 1];
+      if (next) openNote(next, ownerAppearanceId);
+      else {
+        setFocusedNoteId(null);
+        focusNotesPanel();
+      }
+    }
+    if (action === "note-up" || action === "note-down") {
+      const adjacent = ownNotes[index + (action === "note-up" ? -1 : 1)];
+      if (!adjacent || draftNote?.id === focusedNote.id || draftNote?.id === adjacent.id) return;
+      applyNavigationChange((current) => ({ ...current,
+        notes: current.notes?.map((note) => note.id === focusedNote.id ? adjacent : note.id === adjacent.id ? focusedNote : note),
+      }));
+    }
+  }
+
+  useEffect(() => {
+    function handleNoteKeys(event: KeyboardEvent) {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || suspendKeyboard || mode === "command" ||
+        mode === "search" || interaction.getState().workspaceDialog || linkTarget || (historyOpen && !readOnly)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (readOnly && !workspaceRef.current?.parentElement?.contains(target)) return;
+      const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+      const primary = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      let action: CardNoteCommand | undefined;
+      if (!event.repeat) {
+        if (!isTauri() && !onNotesVisibilityChange && !readOnly && isNotesToggleShortcut(event, apple)) action = "note-toggle";
+        else if (!event.altKey && primary && event.shiftKey && event.key === "Enter") action = "note-convert";
+      }
+      if (action && (action === "note-toggle" || (activePane === "tree" && !isExplorerSelectionActive)) &&
+        !target?.closest("input, select, textarea")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        runNoteCommand(action);
+        return;
+      }
+      const returnToTree = event.key === "Escape" ||
+        (mode === "navigation" && event.key === "ArrowLeft" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey);
+      if (notesVisible && notesActive && returnToTree) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        leaveNote();
+        return;
+      }
+      if (notesVisible && notesActive && !readOnly && primary && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.shiftKey) redoNavigation();
+        else undoNavigation();
+        return;
+      }
+      if (activePane !== "tree" || target?.closest("button, input, select, textarea, .fc-history-timeline:not([aria-label='Card notes'])")) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const ownNotes = ownerNotes;
+      if (!focusedNote || !ownerAppearanceId) return;
+      if (!readOnly && !event.shiftKey && event.key === "Tab") {
+        tabKeyHeldRef.current = true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!readOnly && !event.shiftKey && tabKeyHeldRef.current &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.key === "ArrowRight") {
+          if (!event.repeat) runNoteCommand("note-add");
+          return;
+        }
+      if (event.repeat || isEmptyNoteContent(focusedNote.contentJson)) return;
+        startNoteDraft(focusedNote.ownerId, ownerAppearanceId, null,
+          { id: focusedNote.id, direction: event.key === "ArrowUp" ? -1 : 1 });
+        return;
+      }
+      if (isEditingSelectedCard) return;
+      const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+      if (direction) {
+        if (event.shiftKey) runNoteCommand(direction < 0 ? "note-up" : "note-down");
+        else {
+          const next = ownNotes[ownNotes.indexOf(focusedNote) + direction];
+          if (next) openNote(next, ownerAppearanceId);
+        }
+      } else if (event.key === "Enter") {
+        if (readOnly || event.shiftKey) return;
+        if (!event.repeat) openNote(focusedNote, ownerAppearanceId, true);
+      } else if (event.key === "Delete" || event.key === "Backspace") runNoteCommand("note-delete");
+      else if (event.key.length === 1 && !readOnly) {
+        openNote(focusedNote, ownerAppearanceId, true);
+        setPendingEditorTextInput(event.key);
+      } else if (event.key !== "ArrowRight") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    window.addEventListener("keydown", handleNoteKeys, true);
+    return () => window.removeEventListener("keydown", handleNoteKeys, true);
+  });
+
+  function handleFrontendMenuAction(action: NativeMenuAction) {
+    if (action.startsWith("note-")) {
+      const switchingFromHistory = action === "note-toggle" && historyOpen && onNotesVisibilityChange;
+      if (!readOnly && (switchingFromHistory || (!historyOpen && !suspendKeyboard)) &&
+        mode !== "command" && mode !== "search" && !interaction.getState().workspaceDialog) {
+        runNoteCommand(action as CardNoteCommand);
+      }
+      return;
+    }
+    if (readOnly) return;
+    if (notesPanelHasFocus() && action === "create-child") {
+      runNoteCommand("note-add");
+      return;
+    }
+    if (notesVisible && notesActive) {
+      if (action === "undo" && mode === "navigation") undoNavigation();
+      if (action === "redo" && mode === "navigation") redoNavigation();
+      return;
+    }
     const { workspacePane, workspaceDialog } = interaction.getState();
     if (workspaceDialog || !activeSnapshot || isExplorerSelectionActive) return;
 
@@ -2055,6 +2459,7 @@ export function DocumentWorkspace({
       return;
     }
     const selectedId = readOnly ? interaction.getState().activeCardId : activeCardId;
+    if (selectedId && activeSnapshot.notes?.some(({ id }) => id === conversions.current.get(selectedId)?.noteId)) return;
     const nextActiveCardId = selectedId && activeSnapshot.cards.some((card) => card.id === selectedId)
       ? selectedId : activeSnapshot.cards.find((card) => card.parentId === null)?.id ?? null;
     if (nextActiveCardId !== selectedId) setActiveCardId(nextActiveCardId);
@@ -2208,30 +2613,13 @@ export function DocumentWorkspace({
       return;
     }
 
-    const cardElement = activeCardShellRef.current;
-
-    if (!cardElement) {
-      return;
-    }
-
-    const initialHeight = measuredLayoutHeight(cardElement);
-    if (initialHeight > 0) {
-      updateCardHeight(activeCardId, initialHeight);
-    }
-
-    const observer = new ResizeObserver(() => {
-      const nextHeight = measuredLayoutHeight(cardElement);
-
-      if (nextHeight && nextHeight > 0) {
-        updateCardHeight(activeCardId, nextHeight);
-      }
-    });
-
-    observer.observe(cardElement);
-
-    return () => {
-      observer.disconnect();
-    };
+    const element = activeCardShellRef.current;
+    if (!element) return;
+    const measure = () => updateCardHeight(activeCardId, measuredLayoutHeight(element));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [activeCardId, isOverviewMode, mode, cardMeasurementKey]);
 
   useEffect(() => {
@@ -2250,7 +2638,7 @@ export function DocumentWorkspace({
       (card) => card.parentId === activeCardId,
     );
 
-    if (!hasChildren || !isContentEffectivelyEmpty(cardContent(activeSnapshot, activeCardId))) {
+    if (!hasChildren || activeSnapshot.notes?.some((note) => note.ownerId === activeCardId) || !isContentEffectivelyEmpty(cardContent(activeSnapshot, activeCardId))) {
       return null;
     }
 
@@ -2276,7 +2664,7 @@ export function DocumentWorkspace({
     );
 
     if (
-      hasChildren ||
+      hasChildren || activeSnapshot.notes?.some((note) => note.ownerId === activeCardId) ||
       !isContentEffectivelyEmpty(cardContent(activeSnapshot, activeCardId))
     ) {
       return false;
@@ -2326,11 +2714,8 @@ export function DocumentWorkspace({
     });
   }
 
-  function leaveEditingMode() {
-    if (!activeSnapshot || !activeCardId || !selectedCard) {
-      setMode("navigation");
-      return;
-    }
+  function finishTreeCardEdit() {
+    if (!activeSnapshot || !activeCardId || !selectedCard) return;
 
     const nextActiveCardId = abandonEmptyCard(
       fallbackCardIdAfterEmptyAbandon(activeSnapshot, activeCardId),
@@ -2339,8 +2724,12 @@ export function DocumentWorkspace({
     if (nextActiveCardId === activeCardId) {
       trimCardBeforeExit(activeCardId);
     }
+  }
 
-    setMode("navigation");
+  function exitTreeEditor() {
+    finishTreeCardEdit();
+    setPendingEditorTextInput(null);
+    focusTreeNavigation();
   }
 
   function navigateFromEditing(nextCardId: string | null, placement: EditorFocusPlacement) {
@@ -2415,6 +2804,7 @@ export function DocumentWorkspace({
     const currentCardId = activeCardId;
 
     function handleKeyDown(event: KeyboardEvent) {
+      if (focusedNote || (event.target instanceof Element && event.target.closest(".fc-notes-panel"))) return;
       const zoom = (event.metaKey || event.ctrlKey) && !event.altKey && ["-", "+", "="].includes(event.key);
       if (readOnly) {
         const target = event.target;
@@ -2641,8 +3031,15 @@ export function DocumentWorkspace({
       if (draftRoot) {
         if (event.target instanceof Element && event.target.closest(".ProseMirror")) return;
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (event.key === "Escape" || (event.key === "ArrowLeft" && !event.shiftKey)) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          exitTreeEditor();
+        } else if (event.key === "ArrowLeft" && !event.shiftKey) {
           if (returnToDirectory()) event.preventDefault();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          setPendingEditorFocusPlacement("start");
+          setMode("editing");
         } else if (event.key.length === 1) {
           event.preventDefault();
           setPendingEditorTextInput(event.key);
@@ -2655,7 +3052,7 @@ export function DocumentWorkspace({
       if (mode === "editing") {
         if (event.key === "Escape") {
           event.preventDefault();
-          returnToDirectory();
+          exitTreeEditor();
         }
 
         return;
@@ -2892,28 +3289,17 @@ export function DocumentWorkspace({
     undoEditing,
   ]);
 
-  useEffect(() => listenForFrontendMenuActions(handleFrontendMenuAction), [
-    draftRoot,
-    isExplorerSelectionActive,
-    viewMode,
-    activeCardId,
-    referencePath,
-    activeAppearanceId,
-    activeSnapshot,
-    applyNavigationChange,
-    canCreateStructure,
-    mode,
-    redoNavigation,
-    redoEditing,
-    selectedCard,
-    selectedCardContent,
-    suspendKeyboard,
-    undoNavigation,
-    undoEditing,
-  ]);
+  useEffect(() => listenForFrontendMenuActions(handleFrontendMenuAction));
 
   useEffect(() => {
     function handleCopy(event: ClipboardEvent) {
+      if (focusedNote) {
+        if (mode === "navigation" && event.clipboardData && window.getSelection()?.isCollapsed !== false) {
+          event.clipboardData.setData("text/plain", contentText(focusedNote.contentJson));
+          event.preventDefault();
+        }
+        return;
+      }
       if (event.target instanceof Element && event.target.closest(".fc-history-timeline")) return;
       if (readOnly) {
         if (!activeSnapshot || !activeCardId || interaction.getState().workspacePane !== "tree" ||
@@ -2945,6 +3331,14 @@ export function DocumentWorkspace({
     }
 
     function handleCut(event: ClipboardEvent) {
+      if (focusedNote) {
+        if (!readOnly && mode === "navigation" && event.clipboardData) {
+          event.clipboardData.setData("text/plain", contentText(focusedNote.contentJson));
+          event.preventDefault();
+          runNoteCommand("note-delete");
+        }
+        return;
+      }
       if (event.target instanceof Element && event.target.closest(".fc-history-timeline")) return;
       if (!canHandleCardClipboard() || !activeSnapshot || !activeCardId) return;
       if (isReferenceView && (isAliasCard || activeAppearance?.missing)) { event.preventDefault(); return; }
@@ -2979,7 +3373,7 @@ export function DocumentWorkspace({
     }
 
     function handlePaste(event: ClipboardEvent) {
-      if (readOnly) return;
+      if (readOnly || focusedNote) return;
       if (event.target instanceof Element && event.target.closest(".fc-history-timeline")) return;
       if (isReferenceView && canHandleCardClipboard()) {
         if (activeAppearance?.missing) { event.preventDefault(); return; }
@@ -3074,6 +3468,9 @@ export function DocumentWorkspace({
       window.removeEventListener("paste", handlePaste, true);
     };
   }, [
+    focusedNote,
+    notes,
+    ownerAppearanceId,
     readOnly,
     activeCardId,
     referencePath,
@@ -3090,6 +3487,7 @@ export function DocumentWorkspace({
   ]);
 
   return (
+    <div className="fc-history-workspace fc-notes-workspace" data-notes-open={notesVisible} data-notes-active={notesVisible && notesActive}>
     <section ref={workspaceRef} data-history-preview={readOnly || undefined} className="fc-workspace relative flex h-full w-full items-stretch overflow-hidden"
       style={{
         "--fc-manuscript-top": `${manuscriptLayoutTokens.topInset}px`,
@@ -3104,16 +3502,12 @@ export function DocumentWorkspace({
       <div className="fc-pane-announcement" aria-live="polite">
         {isExplorerSelectionActive ? "Directory active" : treePaneActive ? "Tree active" : "Manuscript active"}
       </div>
-      {!isExplorerSelectionActive ? (
-        <div className="fc-document-title" data-testid="document-title">
-          <span title={documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name)}>
-            {documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name)}
-          </span>
-        </div>
-      ) : null}
       <div className="fc-tree-pane relative h-full min-w-0" aria-label="Tree"
         style={{ width: treeWidth ?? "100%", display: showTree ? undefined : "none" }}
-        onFocusCapture={() => { if (!isExplorerSelectionActive) activatePane("tree"); }}
+        onFocusCapture={() => {
+          if (notesActive) { clearNoteFocus(); setMode("navigation"); }
+          if (!isExplorerSelectionActive) activatePane("tree");
+        }}
         onPointerDownCapture={(event) => {
           if (linkTarget) event.preventDefault();
           else if (!isExplorerSelectionActive) activatePane("tree");
@@ -3381,6 +3775,13 @@ export function DocumentWorkspace({
         {shouldShowDocumentTree ? visibleTreeCards.map((card) => {
           const displayX = card.x + stageOffset.x;
           const displayY = card.y + stageOffset.y;
+          const isDocumentTitleCard = !card.appearance.isReference &&
+            (card.appearance.cardId === draftRootId || cardNumbers[card.appearance.cardId] === "A01");
+          const documentTitle = isDocumentTitleCard ? (
+            <h1 className="fc-document-title" data-testid="document-title">
+              {documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name)}
+            </h1>
+          ) : null;
           const activeCardOverflowsViewport =
             !isOverviewMode &&
             card.isActive &&
@@ -3405,6 +3806,7 @@ export function DocumentWorkspace({
                     ref={activeCardShellRef}
                     key={card.cardId}
                     onClick={() => {
+                      if (notesActive) clearNoteFocus();
                       if (readOnly) {
                         if (window.getSelection()?.isCollapsed !== false) stageRef.current?.focus({ preventScroll: true });
                         return;
@@ -3428,6 +3830,7 @@ export function DocumentWorkspace({
                       paddingLeft: `${activeHorizontalPadding}px`,
                       paddingRight: `${activeHorizontalPadding}px`,
                       paddingTop: `${activeTopPadding}px`,
+                      "--fc-card-content-inset": `${activeHorizontalPadding}px`,
                       top:
                         activeCardTop === null
                           ? `calc(50% + ${displayY}px)`
@@ -3436,9 +3839,11 @@ export function DocumentWorkspace({
                         ? "translateX(-50%)"
                         : "translate(-50%, -50%)",
                       zIndex: 2,
-                    }}
+                    } as React.CSSProperties}
                   >
+                    {documentTitle}
                     <CardIdentity
+                      noteBadge={renderCardNoteBadge(selectedCard.id, card.cardId)}
                       cardLabel={draftRoot ? "A01" : cardNumbers[selectedCard.id] ?? selectedCard.id.toUpperCase()}
                       descendantCount={descendantCounts[selectedCard.id] ?? 0}
                     />
@@ -3453,6 +3858,8 @@ export function DocumentWorkspace({
                           : bounds.bottom > bottom ? bottom - bounds.bottom : 0;
                         if (delta) setStageOffset((offset) => ({ ...offset, y: offset.y + delta }));
                       }}
+                      preserveRichSplit={notes.some((note) => note.ownerId === selectedCard.id && note.anchor)}
+                      onEditor={(editor) => { ownerEditor.current = editor; }}
                       cardLabels={cardNumbers}
                       documentId={activeSnapshot?.summary.documentId}
                       onOpenCardLink={openCardLink}
@@ -3463,12 +3870,13 @@ export function DocumentWorkspace({
                       historyRange={historyPreview?.focus.cardId === selectedCard.id ? historyPreview.focus.cardRange : undefined}
                       historyRangeRequest={historyPreview?.focus.request}
                       historyAdditions={historyAdditions.cards.get(selectedCard.id)}
+                      noteAnchor={focusedNote?.anchor ?? undefined}
                       canCreateStructure={canCreateStructure}
                       focusPlacement={pendingEditorFocusPlacement}
                       key={selectedCard.id}
                       contentJson={selectedCardContent}
-                      isEditing={isEditingSelectedCard}
-                      paneActive={treePaneActive && !linkTarget}
+                      isEditing={isEditingSelectedCard && !focusedNote}
+                      paneActive={treePaneActive && !focusedNote && !linkTarget}
                       onConsumeFocusPlacement={() => setPendingEditorFocusPlacement(null)}
                       onConsumePendingTextInput={() => setPendingEditorTextInput(null)}
                       onCreateBelow={(splitContent) => {
@@ -3484,6 +3892,7 @@ export function DocumentWorkspace({
                             newCardId,
                           );
 
+                          if (splitContent) nextSnapshot = splitNoteAnchors(nextSnapshot, selectedCard.id, newCardId, splitContent);
                           nextSnapshot = replaceCardContent(nextSnapshot, {
                             cardId: selectedCard.id,
                             contentJson: splitContent?.before ?? trimTrailingEmptyParagraphs(
@@ -3635,7 +4044,7 @@ export function DocumentWorkspace({
                       pendingTextInput={pendingEditorTextInput}
                       placeholder={activePlaceholder}
                       onRedo={draftRoot && mode !== "editing" ? redoNavigation : redoEditing}
-                      onRequestNavigation={returnToDirectory}
+                      onRequestNavigation={exitTreeEditor}
                       onNavigateDirectory={activeParentId === null ? returnToDirectory : undefined}
                       onUndo={draftRoot && mode !== "editing" ? undoNavigation : undoEditing}
                       onSplitAtSelection={(selectionStart, selectionEnd, richSplit) => {
@@ -3652,6 +4061,7 @@ export function DocumentWorkspace({
                             selectedCard.id,
                             newCardId,
                           );
+                          if (splitContent) nextSnapshot = splitNoteAnchors(nextSnapshot, selectedCard.id, newCardId, splitContent);
                           nextSnapshot = replaceCardContent(nextSnapshot, {
                             cardId: selectedCard.id,
                             contentJson: splitContent.before,
@@ -3665,7 +4075,7 @@ export function DocumentWorkspace({
 
                         focusCardForEditing(newCardId, "end");
                       }}
-                      onUpdateContent={(contentJson) => {
+                      onUpdateContent={(contentJson, transaction) => {
                         if (draftRoot && contentJson === selectedCardContent) return;
                         updateSnapshot((snapshotToChange) => {
                           if (snapshotToChange.summary.documentId !== document.documentId) return snapshotToChange;
@@ -3673,7 +4083,9 @@ export function DocumentWorkspace({
                             ? createChildCard(snapshotToChange, null, selectedCard.id)
                             : snapshotToChange;
                           if (!writable.cards.some((card) => card.id === selectedCard.id)) return snapshotToChange;
-                          return replaceCardContent(writable, { cardId: selectedCard.id, contentJson });
+                          return replaceCardContent({
+                            ...writable, notes: mapNoteAnchors(writable.notes, selectedCard.id, transaction),
+                          }, { cardId: selectedCard.id, contentJson });
                         });
                         if (draftRoot && useDocumentStore.getState().snapshot?.cards.some((card) => card.id === selectedCard.id)) {
                           setActiveCardId(selectedCard.id);
@@ -3682,17 +4094,17 @@ export function DocumentWorkspace({
                         }
                       }}
                     />
-                    <ManuscriptBacklinks entries={backlinks.get(selectedCard.id) ?? []} onReveal={showPassage}
-                      onRemove={readOnly ? undefined : (entry) => removeManuscriptBacklink(entry.id, selectedCard.id)} />
+                    {renderCardFooter(selectedCard.id)}
                   </div>
                 ) : (
                   <TreeCardButton
+                    noteAnchor={focusedNote?.ownerId === card.appearance.cardId ? focusedNote.anchor ?? undefined : undefined}
                     historyAdditions={historyAdditions.cards.get(card.appearance.cardId)}
                     cardLabels={cardNumbers}
                     manuscriptTarget={card.appearance.missing ? undefined : card.appearance.cardId}
-                    manuscriptFooter={<ManuscriptBacklinks entries={backlinks.get(card.appearance.cardId) ?? []}
-                      onReveal={showPassage} onRemove={readOnly ? undefined : (entry) => removeManuscriptBacklink(entry.id, card.appearance.cardId)}
-                      compact={isOverviewMode} />}
+                    manuscriptFooter={renderCardFooter(card.appearance.cardId, isOverviewMode)}
+                    documentTitle={documentTitle}
+                    noteBadge={card.appearance.missing ? undefined : renderCardNoteBadge(card.appearance.cardId, card.cardId)}
                     isReference={card.appearance.isReference}
                     appearanceId={card.cardId}
                     viewportTop={activeCardTop}
@@ -3722,6 +4134,7 @@ export function DocumentWorkspace({
                       updateCardHeight(card.appearance.cardId, height);
                     }}
                     onClick={() => {
+                      leaveNote();
                       setStageOffset({ x: 0, y: 0 });
                       preserveDocumentTreeExplorerContext();
                       if (card.appearance.isReference) {
@@ -3780,7 +4193,7 @@ export function DocumentWorkspace({
         <ManuscriptPane key={document.documentId} readOnly={readOnly} ref={manuscriptRef} visible={showManuscript}
           active={activePane === "manuscript"} snapshot={activeSnapshot} entries={manuscriptEntries} labels={cardNumbers}
           reveal={revealPassage} historyAdditions={historyAdditions.manuscript}
-          onActivate={() => { if (!linkTarget) activatePane("manuscript"); }}
+          onActivate={() => { if (notesActive) { clearNoteFocus(); setMode("navigation"); } if (!linkTarget) activatePane("manuscript"); }}
           onNotice={(message) => setNotice({ tone: "error", message })}
           onLinkedCardChange={setLinkedManuscriptCard}
           onLinkEligibilityChange={(manuscriptLinkEligible) => interaction.setState({ manuscriptLinkEligible })}
@@ -3861,5 +4274,58 @@ export function DocumentWorkspace({
         </OverlayShell>
       ) : null}
     </section>
+    {notesVisible && (
+      <div className="fc-notes-panel">
+        <TimelinePanel title="Notes" aria-label="Card notes" onClose={closeNotes} ref={notesPanelRef} tabIndex={-1}
+          onFocusCapture={() => {
+            setNotesActive(true);
+            if (!isExplorerSelectionActive) activatePane("tree");
+          }}>
+          {!ownerNotes.length && (firstNoteOwner ? (
+            <button ref={firstNotePlaceholderRef} type="button" className="fc-history-row fc-note-row fc-note-placeholder"
+              onClick={activateNotes}>
+              Write a note…
+            </button>
+          ) : !readOnly && <p className="fc-history-muted">Select a card to view its notes.</p>)}
+          {ownerNotes.map((note) => {
+            const selected = focusedNote?.id === note.id;
+            return (
+              <div key={note.id} ref={selected ? activeNoteRowRef : null}
+                className="fc-history-row fc-note-row" data-note-card aria-current={selected}
+                tabIndex={0} aria-label={contentText(note.contentJson).trim() || "New note"}
+                onFocus={(event) => {
+                  if (!selected && event.target === event.currentTarget) openNote(note, ownerAppearanceId ?? undefined);
+                }}
+                onClick={() => {
+                  if (!selected || (!readOnly && mode !== "editing")) openNote(note, ownerAppearanceId ?? undefined, !readOnly);
+                }}>
+                {selected && mode === "editing" && !readOnly ? (
+                  <CardEditor readOnly={readOnly} isEditing={isEditingSelectedCard}
+                    onFinishNote={() => {
+                      if (draftNote?.id === note.id) runNoteCommand("note-delete");
+                      else openNote(note, ownerAppearanceId ?? undefined);
+                    }}
+                    focusPlacement={pendingEditorFocusPlacement} pendingTextInput={pendingEditorTextInput}
+                    onConsumeFocusPlacement={() => setPendingEditorFocusPlacement(null)}
+                    onConsumePendingTextInput={() => setPendingEditorTextInput(null)}
+                    paneActive={treePaneActive} contentJson={note.contentJson} placeholder="Write a note…"
+                    cardLabels={cardNumbers} documentId={document.documentId} onOpenCardLink={openCardLink}
+                    canCreateStructure={false} onCreateChild={() => {}} onCreateParentLevel={() => {}}
+                    onCreateSiblingAbove={() => {}} onCreateSiblingBelow={() => {}} onCreateBelow={() => {}}
+                    onDeleteEmpty={() => runNoteCommand("note-delete")} onMergeAbove={() => false} onMergeBelow={() => false}
+                    onNavigateAbove={() => false} onNavigateBelow={() => false}
+                    onNavigateChild={() => false} onNavigateParent={() => false}
+                    onRequestNavigation={leaveNote} onSplitAtSelection={() => {}}
+                    onUndo={undoEditing} onRedo={redoEditing}
+                    onUpdateContent={(contentJson) => updateNote(note, contentJson)} />
+                ) : <CardContentPreview contentJson={note.contentJson} cardLabels={cardNumbers}
+                  onOpenCardLink={openCardLink} placeholder="New note" />}
+              </div>
+            );
+          })}
+        </TimelinePanel>
+      </div>
+    )}
+    </div>
   );
 }

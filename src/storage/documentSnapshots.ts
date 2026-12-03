@@ -48,7 +48,16 @@ const manuscriptSchema = z.object({
   })),
 });
 
+const notesSchema = z.array(z.object({
+  id: z.string().min(1),
+  ownerId: z.string().min(1),
+  contentJson: z.string().min(1),
+  anchor: z.object({ from: z.number().int().positive(), to: z.number().int().positive() })
+    .refine(({ from, to }) => from < to).nullable(),
+})).optional();
+
 export const snapshotSchema = z.object({
+  notes: notesSchema,
   cards: z.array(cardSchema),
   contents: z.array(contentSchema),
   manuscript: manuscriptSchema.nullish(),
@@ -59,6 +68,7 @@ export const snapshotSchema = z.object({
 export const editableSnapshotSchema = z.object({
   baseRevisionId: z.string().nullish(),
   manuscriptAware: z.boolean().optional(),
+  notes: notesSchema,
   cards: z.array(cardSchema),
   contents: z.array(contentSchema),
   manuscript: manuscriptSchema.nullish(),

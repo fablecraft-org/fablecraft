@@ -1,4 +1,7 @@
+import type { CardNote } from "./types";
+import { randomId } from "../../lib/randomId";
 import { mapCardLinks } from "./cardLinks";
+import { cardLinkReplacementMap } from "./notes";
 import { EMPTY_EDITOR_DOCUMENT_JSON } from "./editorDocument";
 import { cardContent, isContentEffectivelyEmpty, replaceCardContent } from "./content";
 import { normalizeDocumentSnapshot } from "./serialization";
@@ -38,6 +41,7 @@ export interface CardContentClipboardPayload extends BaseCardClipboardPayload {
 
 export interface CardSubtreeClipboardPayload extends BaseCardClipboardPayload {
   descendants: CardClipboardDescendantRecord[];
+  notes?: CardNote[];
   kind: "subtree";
 }
 
@@ -126,8 +130,12 @@ function createCardSubtreePayload(
     throw new Error(`Unable to copy missing card ${cardId}.`);
   }
 
+  const descendants = orderedDescendantCards(snapshot.cards, cardId);
+  const owners = new Set([cardId, ...descendants.map((card) => card.id)]);
+  const notes = snapshot.notes?.filter((note) => owners.has(note.ownerId));
   return {
-    descendants: orderedDescendantCards(snapshot.cards, cardId).map((card) => ({
+    ...(notes?.length ? { notes } : {}),
+    descendants: descendants.map((card) => ({
       contentJson: cardContent(snapshot, card.id),
       id: card.id,
       orderIndex: card.orderIndex,
@@ -178,6 +186,7 @@ export function removeCutSubtree(
         ...snapshot,
         cards: snapshot.cards.filter((candidate) => !removedDescendantIds.has(candidate.id)),
         contents: snapshot.contents.filter((content) => !removedDescendantIds.has(content.cardId)),
+        notes: snapshot.notes?.filter((note) => note.ownerId !== cardId && !removedDescendantIds.has(note.ownerId)),
       },
       {
         cardId,
@@ -278,28 +287,42 @@ function pasteCardClipboardPayloadIntoRoot(
 
     return {
       cardId: nextCardId,
+      sourceId: descendant.id,
       contentJson: descendant.contentJson,
     };
   });
 
-  return normalizeDocumentSnapshot(
-    replaceCardContent(
-      {
-        ...snapshot,
-        cards: snapshot.cards.concat(nextCards),
-        contents: snapshot.contents.concat(nextContents.map((content) => ({
-          ...content,
-          contentJson: mapCardLinks(mapPassageAnchors(content.contentJson, (id) => idMap.get(id) ?? null),
-            (id) => idMap.get(id) ?? (payload.source.documentId === snapshot.summary.documentId ? id : null)),
-        }))),
-      },
-      {
-        cardId: targetCardId,
-        contentJson: mapCardLinks(mapPassageAnchors(payload.rootContentJson, (id) => idMap.get(id) ?? null),
-          (id) => idMap.get(id) ?? (payload.source.documentId === snapshot.summary.documentId ? id : null)),
-      },
-    ),
-  );
+  const sameDocument = payload.source.documentId === snapshot.summary.documentId;
+  const remapLink = (id: string) => idMap.get(id) ?? (sameDocument ? id : null);
+  const anchoredOwners = new Set(payload.notes?.flatMap((note) => note.anchor ? [note.ownerId] : []));
+  const anchorMaps = new Map<string, ReturnType<typeof cardLinkReplacementMap>>();
+  const rewrittenContents = [{
+    cardId: targetCardId, sourceId: payload.source.rootCardId, contentJson: payload.rootContentJson,
+  }, ...nextContents].map(({ cardId, sourceId, contentJson }) => {
+    if (!sameDocument && anchoredOwners.has(sourceId)) {
+      anchorMaps.set(sourceId, cardLinkReplacementMap(contentJson, remapLink));
+    }
+    return {
+      cardId,
+      contentJson: mapCardLinks(mapPassageAnchors(contentJson, (id) => idMap.get(id) ?? null), remapLink),
+    };
+  });
+  const movedNotes = (payload.notes ?? []).flatMap((note) => {
+    const ownerId = idMap.get(note.ownerId);
+    if (!ownerId) return [];
+    const mapping = anchorMaps.get(note.ownerId);
+    const from = note.anchor && (mapping?.map(note.anchor.from) ?? note.anchor.from);
+    const to = note.anchor && (mapping?.map(note.anchor.to) ?? note.anchor.to);
+    const anchor = from !== null && to !== null && from < to ? { from, to } : null;
+    return [{ ...note, id: randomId("note"), ownerId, anchor, contentJson: mapCardLinks(note.contentJson, remapLink) }];
+  });
+
+  return normalizeDocumentSnapshot({
+    ...snapshot,
+    cards: snapshot.cards.concat(nextCards),
+    notes: [...(snapshot.notes ?? []), ...movedNotes],
+    contents: snapshot.contents.filter((content) => content.cardId !== targetCardId).concat(rewrittenContents),
+  });
 }
 
 function parseCardClipboardPayload(value: unknown): CardClipboardPayload | null {
@@ -351,6 +374,11 @@ function parseCardClipboardPayload(value: unknown): CardClipboardPayload | null 
   ) {
     return null;
   }
+
+  if (payload.notes !== undefined && (!Array.isArray(payload.notes) || payload.notes.some((note) =>
+    !note || typeof note.id !== "string" || typeof note.ownerId !== "string" || typeof note.contentJson !== "string" ||
+    (note.anchor !== null && (!Number.isSafeInteger(note.anchor?.from) || !Number.isSafeInteger(note.anchor?.to) ||
+      note.anchor.from < 1 || note.anchor.from >= note.anchor.to))))) return null;
 
   return payload as unknown as CardSubtreeClipboardPayload;
 }

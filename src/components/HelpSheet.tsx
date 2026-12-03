@@ -34,7 +34,7 @@ const shortcutRows = [
   ["Cmd + Option + Left / Right (Mac)", "Step between the Tree and Manuscript panes"],
   ["Ctrl + Alt + Left / Right (Windows / Linux)", "Step between the Tree and Manuscript panes"],
   ["#B02 in Manuscript", "Link the whole paragraph to the existing card"],
-  ["Control + L", "Switch to Tree for selected manuscript text, then press Enter on a card to link it"],
+  ["Cmd/Ctrl + L", "Switch to Tree for selected manuscript text, then press Enter on a card to link it"],
   ["Cmd/Ctrl + K", "Toggle the command palette"],
   ["Cmd/Ctrl + − / +", "Zoom the active pane. Tree also has Wide Lens."],
 ];

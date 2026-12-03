@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub(super) struct Material {
     siblings: HashMap<Option<String>, Vec<String>>,
     links: HashSet<Link>,
     manuscript_id: Option<String>,
+    note_ids: HashSet<String>,
 }
 
 const MANUSCRIPT: &str = ""; // A valid card ID is nonempty.
@@ -275,18 +277,25 @@ pub(super) struct MaterialReader {
 impl MaterialReader {
     pub(super) fn read(&mut self, snapshot: &EditableDocumentSnapshot) -> AppResult<Material> {
         let mut material = Material::default();
+        let notes: Vec<_> = snapshot.notes.iter().filter(|note| !note.is_empty()).collect();
+        material.note_ids = notes.iter().map(|note| note.id.clone()).collect();
         let sources = snapshot
             .contents
             .iter()
-            .map(|content| (content.card_id.as_str(), content.content_json.as_str()))
+            .map(|content| (Cow::Borrowed(content.card_id.as_str()), content.content_json.as_str()))
             .chain(
                 snapshot
                     .manuscript
                     .iter()
-                    .map(|prose| (MANUSCRIPT, prose.content_json.as_str())),
-            );
+                    .map(|prose| (Cow::Borrowed(MANUSCRIPT), prose.content_json.as_str())),
+            )
+            .chain(notes.into_iter().map(|note| (
+                Cow::Owned(format!("note:{}", note.id)),
+                note.content_json.as_str(),
+            )));
         let mut next = HashMap::new();
         for (source, json) in sources {
+            let source = source.as_ref();
             let entry = match self.previous.remove(source) {
                 Some(entry) if entry.0 == json => entry,
                 _ => {
@@ -365,6 +374,8 @@ pub(super) struct Recovery {
     formatting: Vec<Formatting>,
     placements: Vec<Placement>,
     links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed_notes: Vec<String>,
 }
 
 fn occurrences<'a>(text: &'a [String], phrase: &'a [String]) -> impl Iterator<Item = usize> + 'a {
@@ -393,6 +404,8 @@ impl Placement {
 impl Recovery {
     pub(super) fn between(candidate: &Material, head: &Material) -> Self {
         let mut result = Self::default();
+        result.removed_notes = candidate.note_ids.difference(&head.note_ids).cloned().collect();
+        result.removed_notes.sort();
         for (source, historical) in &candidate.surfaces {
             let current = head.surfaces.get(source);
             if current.is_some_and(|current| Arc::ptr_eq(historical, current)) {
@@ -494,6 +507,7 @@ impl Recovery {
         });
         self.placements.retain(|item| !item.covered(document));
         self.links.retain(|item| !document.links.contains(item));
+        self.removed_notes.retain(|id| !document.note_ids.contains(id));
     }
 
     fn score(&self) -> usize {
@@ -510,7 +524,7 @@ impl Recovery {
             .len();
         prose.min(PROSE_CAP)
             + (formatting * FORMAT_POINTS).min(FORMAT_CAP)
-            + (self.placements.len() * PLACEMENT_POINTS).min(PLACEMENT_CAP)
+            + ((self.placements.len() + self.removed_notes.len()) * PLACEMENT_POINTS).min(PLACEMENT_CAP)
             + (self.links.len() * LINK_POINTS).min(LINK_CAP)
     }
 }
@@ -542,7 +556,8 @@ pub(super) fn substantial_loss(before: &Material, after: &Material, recovery: &R
     for item in &recovery.prose {
         *removed_by_surface.entry(&item.source).or_insert(0) += item.tokens.len();
     }
-    removed_by_surface
+    !recovery.removed_notes.is_empty()
+        || removed_by_surface
         .values()
         .any(|count| *count >= LOSS_TOKENS)
         || before
@@ -566,6 +581,7 @@ pub(super) fn transition(before: &Material, after: &Material, restored: bool) ->
         || before.siblings != after.siblings
         || before.links != after.links
         || before.manuscript_id != after.manuscript_id
+        || before.note_ids != after.note_ids
     {
         return Transition::Boundary;
     }
@@ -766,6 +782,7 @@ mod tests {
             })
             .collect();
         EditableDocumentSnapshot {
+            notes: Vec::new(),
             cards,
             contents,
             document_id: "doc".into(),

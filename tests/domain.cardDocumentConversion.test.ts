@@ -17,6 +17,23 @@ const targetSummary = {
 };
 
 describe("card to document conversion", () => {
+  it("moves notes on the selected card and every descendant into the new document", () => {
+    const snapshot = createChildCard(makeDocumentSnapshot(), "card-a", "nested");
+    snapshot.contents = snapshot.contents.map((content) => content.cardId === "card-a"
+      ? { ...content, contentJson: contentJsonForPlainText("Owner text") }
+      : content);
+    snapshot.notes = [
+      { id: "anchored", ownerId: "card-a", contentJson: contentJsonForPlainText("Review"), anchor: { from: 1, to: 6 } },
+      { id: "nested-note", ownerId: "nested", contentJson: contentJsonForPlainText("Follow up"), anchor: null },
+      { id: "unrelated", ownerId: "card-b", contentJson: contentJsonForPlainText("Stay here"), anchor: null },
+    ];
+
+    const destination = createDocumentFromCardSubtree(snapshot, "card-a", targetSummary);
+    const source = removeConvertedCardFromSource(snapshot, "card-a");
+    expect(destination.notes).toEqual(snapshot.notes.slice(0, 2));
+    expect(source.notes).toEqual(snapshot.notes.slice(2));
+  });
+
   it("creates a new document from the selected card and its children", () => {
     let snapshot = createChildCard(makeDocumentSnapshot(), "card-a", "card-a-1");
     snapshot = createChildCard(snapshot, "card-a", "card-a-2");

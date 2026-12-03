@@ -100,6 +100,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.restoreAllMocks();
   container.remove();
 });
 
@@ -175,7 +176,7 @@ describe("Manuscript workspace", () => {
     expect(editor().state.selection.from).toBe(2);
   });
 
-  it("leaves Tree editing with Escape and returns to the same branch", async () => {
+  it("returns to Tree navigation on the same card when Escape leaves editing", async () => {
     source = replaceCardContent(source, {
       cardId: "card-a",
       contentJson: contentJsonForPlainText("Branch text"),
@@ -187,12 +188,13 @@ describe("Manuscript workspace", () => {
     expect(treeEditor).toBeTruthy();
 
     await act(async () => { key(treeEditor, "Escape"); });
-    expect(container.querySelector('[data-explorer-kind="document"][data-is-active="true"]')).toBeTruthy();
+    expect(container.querySelector('[data-explorer-kind="document"][data-is-active="true"]')).toBeNull();
     expect(useAppStore.getState().mode).toBe("navigation");
-
-    await act(async () => { key(document.activeElement!, "ArrowRight"); });
-    expect(container.querySelector('[data-testid="document-title"]')).toBeTruthy();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("document-stage");
     expect(useInteractionStore.getState().activeCardId).toBe("card-a");
+
+    await act(async () => { key(document.activeElement!, "ArrowDown"); });
+    expect(useInteractionStore.getState().activeCardId).toBe("card-b");
   });
 
   it("opens an empty tree on an editable first card and saves it on the first edit", async () => {
@@ -209,6 +211,14 @@ describe("Manuscript workspace", () => {
     expect(useDocumentStore.getState().snapshot?.cards).toEqual([]);
     expect(useDocumentStore.getState().dirty).toBe(false);
 
+    await act(async () => { key(draft, "Escape"); });
+    expect(useAppStore.getState().mode).toBe("navigation");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("document-stage");
+    expect(container.querySelector('[data-explorer-kind="document"][data-is-active="true"]')).toBeNull();
+    expect(useDocumentStore.getState().snapshot?.cards).toEqual([]);
+
+    await act(async () => { key(document.activeElement!, "Enter"); });
+    expect(document.activeElement).toBe(draft);
     await act(async () => { draft.editor.commands.insertContent("First note"); });
     const saved = useDocumentStore.getState().snapshot;
     expect(saved?.cards).toHaveLength(1);
@@ -542,6 +552,7 @@ describe("Manuscript workspace", () => {
   });
 
   it("links through Tree navigation and returns to an unhighlighted passage", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     source.manuscript = prose("Alpha beta gamma.");
     await mount();
     await action("layout-manuscript");
@@ -550,7 +561,7 @@ describe("Manuscript workspace", () => {
     const treeKey = (value: string, modifiers: KeyboardEventInit = {}) =>
       key(document.activeElement!, value, modifiers);
 
-    await act(async () => { key(editorElement(), "l", { ctrlKey: true }); });
+    await act(async () => { key(editorElement(), "l", { metaKey: true }); });
     expect(pane().hidden).toBe(true);
     expect(tree().style.display).not.toBe("none");
     expect(editor().state.selection.empty).toBe(true);
@@ -736,6 +747,8 @@ describe("Manuscript workspace", () => {
 
     const first = name("Remove manuscript link L1 One.");
     expect(first.previousElementSibling?.getAttribute("aria-label")).toBe("Reveal manuscript passage L1 One.");
+    expect(first.previousElementSibling?.querySelector("svg.fc-reference-icon[aria-hidden=true]")).toBeTruthy();
+    expect(first.previousElementSibling?.querySelector(".fc-footer-snippet-text")?.textContent).toBe("L1 · One.");
     await act(async () => first.click());
     expect(current()?.contentJson).toBe(source.manuscript.contentJson);
     expect(current()?.passages).toEqual(source.manuscript.passages.slice(1));

@@ -83,6 +83,37 @@ describe("useExternalDocumentReload", () => {
     resetStores();
   });
 
+  it("does not reload an autosaved passage link when disk returns its fields in a different order", async () => {
+    const linked = {
+      ...withDocumentClock(),
+      manuscript: {
+        id: "manuscript",
+        contentJson: '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Linked text"}]}]}',
+        passages: [{ from: 1, to: 7, id: "passage", targetCardIds: ["card-root"] }],
+      },
+      revisions: [{ id: "local-save", createdAtMs: 10 }],
+    };
+    useDocumentStore.getState().hydrateSnapshot(linked);
+    const savedSnapshot = useDocumentStore.getState().snapshot;
+    loadCurrentDocumentClock.mockResolvedValue({
+      documentId: linked.summary.documentId, fileModifiedAtMs: 20, updatedAtMs: 10,
+    });
+    loadCurrentDocumentSnapshot.mockResolvedValue({
+      ...withDocumentClock(linked, 20, 10),
+      manuscript: { ...linked.manuscript, passages: [{ id: "passage", from: 1, to: 7, targetCardIds: ["card-root"] }] },
+    });
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => { root.render(<TestHarness />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      expect(loadCurrentDocumentSnapshot).toHaveBeenCalledOnce();
+      expect(useDocumentStore.getState().snapshot).toBe(savedSnapshot);
+      expect(useAppStore.getState().notice).toBeNull();
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
   it("reloads the open snapshot after an external file update", async () => {
     const initialSnapshot = withDocumentClock();
     const externalSnapshot = {

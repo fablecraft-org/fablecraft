@@ -970,6 +970,7 @@ mod tests {
     fn insert_prose_revision(connection: &Connection, id: &str, at: u64, prose: &str) {
         let document = document_id(connection).unwrap();
         let mut snapshot = EditableDocumentSnapshot {
+            notes: Vec::new(),
             cards: load_cards(connection, &document).unwrap(),
             contents: load_contents(connection).unwrap(),
             document_id: document,
@@ -994,6 +995,36 @@ mod tests {
             .into_iter()
             .map(|entry| entry.id)
             .collect()
+    }
+
+    #[test]
+    fn deleting_even_a_short_note_protects_the_prior_revision_through_recent_maintenance() {
+        let file = DisposableDocument::new();
+        DocumentRepository::create(file.0.clone()).unwrap();
+        let initial = DocumentRepository::load(file.0.clone()).unwrap();
+        let mut with_note = EditableDocumentSnapshot::from(&initial);
+        with_note.notes.push(crate::storage::CardNote {
+            id: "short-note".into(),
+            owner_id: initial.cards[0].id.clone(),
+            content_json: prose_json("Review"),
+            anchor: None,
+        });
+        let saved = DocumentRepository::save(file.0.clone(), with_note).unwrap();
+        let current = DocumentRepository::load(file.0.clone()).unwrap();
+        let mut without_note = EditableDocumentSnapshot::from(&current);
+        without_note.notes.clear();
+        let deleted = DocumentRepository::save(file.0.clone(), without_note).unwrap();
+        let mut connection = open_history(&file.0).unwrap();
+        let loss: Option<String> = connection.query_row(
+            "SELECT history_loss FROM revision_index WHERE id = ?1",
+            [&saved.revision_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(loss.is_some());
+        maintain(&mut connection, deleted.saved_at_ms + 30 * 60_000).unwrap();
+        assert!(retained(&connection).contains(&saved.revision_id));
+        let archived = revision_snapshot(&connection, &initial.summary.document_id, &saved.revision_id).unwrap();
+        assert_eq!(archived.notes[0].id, "short-note");
     }
 
     #[test]
@@ -1470,7 +1501,7 @@ mod tests {
             assert_eq!(grouped.entries.len(), 1);
             assert_eq!(grouped.entries[0].id, "next");
             assert_eq!(grouped.groups["next"].hidden_count, 1);
-            assert_eq!(super::super::check_version(&connection).unwrap(), 8);
+            assert_eq!(super::super::check_version(&connection).unwrap(), super::super::migrations::MIGRATIONS.len() as i64);
             assert_eq!(retained(&connection), ["next", "first"]);
             assert_eq!(body(&connection), original);
 

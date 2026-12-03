@@ -69,9 +69,38 @@ pub struct RevisionRecord {
     pub sequence: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardNote {
+    pub id: String,
+    pub owner_id: String,
+    pub content_json: String,
+    pub anchor: Option<NoteAnchor>,
+}
+
+impl CardNote {
+    fn is_empty(&self) -> bool {
+        fn has_prose(node: &serde_json::Value) -> bool {
+            node["type"] == "cardLink"
+                || node["text"].as_str().is_some_and(|text| !text.trim().is_empty())
+                || node["content"].as_array().is_some_and(|children| children.iter().any(has_prose))
+        }
+
+        serde_json::from_str::<serde_json::Value>(&self.content_json)
+            .is_ok_and(|doc| doc["type"] == "doc" && !has_prose(&doc))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteAnchor {
+    pub from: usize,
+    pub to: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSnapshot {
+    pub notes: Vec<CardNote>,
     pub cards: Vec<CardRecord>,
     pub contents: Vec<CardContentRecord>,
     pub manuscript: Option<Manuscript>,
@@ -82,6 +111,8 @@ pub struct DocumentSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditableDocumentSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<CardNote>,
     pub cards: Vec<CardRecord>,
     pub contents: Vec<CardContentRecord>,
     pub document_id: String,
@@ -97,6 +128,7 @@ impl From<&DocumentSnapshot> for EditableDocumentSnapshot {
     fn from(snapshot: &DocumentSnapshot) -> Self {
         Self {
             cards: snapshot.cards.clone(),
+            notes: snapshot.notes.clone(),
             contents: snapshot.contents.clone(),
             document_id: snapshot.summary.document_id.clone(),
             base_revision_id: snapshot.revisions.first().map(|revision| revision.id.clone()),
@@ -266,6 +298,7 @@ impl DocumentRepository {
                 "This document contains a manuscript. Update the writer to save it.",
             ));
         }
+        snapshot.notes.retain(|note| !note.is_empty());
         validate_snapshot(&snapshot, &existing_document_id)?;
         passage_anchors::normalize(&snapshot.cards, &mut snapshot.contents);
         if let Some(prose) = &snapshot.manuscript {
@@ -286,6 +319,7 @@ impl DocumentRepository {
             )
         })?;
 
+        transaction.execute("DELETE FROM card_notes", [])?;
         transaction.execute("DELETE FROM manuscript", [])?;
         transaction.execute("DELETE FROM card_content", [])?;
         transaction.execute("DELETE FROM cards", [])?;
@@ -309,6 +343,11 @@ impl DocumentRepository {
                 "INSERT INTO card_content (card_id, content_json) VALUES (?1, ?2)",
                 params![content.card_id, content.content_json],
             )?;
+        }
+
+        if !snapshot.notes.is_empty() {
+            transaction.execute("INSERT INTO card_notes VALUES (1, ?1)",
+                [serde_json::to_string(&snapshot.notes).expect("serializable notes")])?;
         }
 
         if let Some(prose) = &snapshot.manuscript {
@@ -429,7 +468,14 @@ fn build_document_snapshot(connection: &Connection, path: &Path) -> AppResult<Do
     let revisions = history::recent(connection)?;
     let manuscript = manuscript::load(connection, &cards)?;
 
+    let mut notes: Vec<CardNote> = connection.query_row("SELECT payload FROM card_notes WHERE singleton = 1", [], |row| row.get::<_, String>(0))
+        .optional()?.map(|payload| serde_json::from_str(&payload)).transpose()
+        .map_err(|error| AppError::storage("invalid_notes", "Could not read card notes.", Some(error.to_string())))?
+        .unwrap_or_default();
+    notes.retain(|note| !note.is_empty());
+
     Ok(DocumentSnapshot {
+        notes,
         cards,
         contents,
         manuscript,
@@ -547,6 +593,22 @@ fn load_contents(connection: &Connection) -> AppResult<Vec<CardContentRecord>> {
 }
 
 fn validate_snapshot(snapshot: &EditableDocumentSnapshot, document_id: &str) -> AppResult<()> {
+    let owners: std::collections::HashSet<_> = snapshot.cards.iter().map(|card| &card.id).collect();
+    let mut note_ids = std::collections::HashSet::new();
+    let content = snapshot.contents.iter().map(|entry| (&entry.card_id, &entry.content_json))
+        .collect::<std::collections::HashMap<_, _>>();
+    for note in &snapshot.notes {
+        if !owners.contains(&note.owner_id) || note.id.is_empty() || !note_ids.insert(&note.id)
+            || note.anchor.as_ref().is_some_and(|anchor| anchor.from == 0 || anchor.from >= anchor.to ||
+                content.get(&note.owner_id).and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                    .is_none_or(|doc| anchor.to > manuscript::size(&doc).saturating_sub(2)))
+            || serde_json::from_str::<serde_json::Value>(&note.content_json).ok()
+                .and_then(|value| value.get("type").and_then(|kind| kind.as_str()).map(|kind| kind == "doc")) != Some(true)
+        {
+            return Err(AppError::storage("invalid_notes", "The document contains an invalid card note.", None));
+        }
+    }
+
     if snapshot.document_id != document_id {
         return Err(AppError::invalid_input(
             "document_mismatch",
@@ -1045,6 +1107,7 @@ mod tests {
         let result = DocumentRepository::save(
             path.clone(),
             EditableDocumentSnapshot {
+                notes: Vec::new(),
                 base_revision_id: None,
                 manuscript_aware: true,
                 manuscript: None,
@@ -1085,12 +1148,58 @@ mod tests {
     }
 
     #[test]
+    fn notes_round_trip_in_live_and_revision_snapshots_and_protect_legacy_writes() {
+        let path = temp_document_path("card-notes");
+        DocumentRepository::create(path.clone()).unwrap();
+        let snapshot = DocumentRepository::load(path.clone()).unwrap();
+        let mut editable = EditableDocumentSnapshot::from(&snapshot);
+        editable.contents[0].content_json =
+            r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Owner"}]}]}"#.into();
+        editable.notes.push(CardNote {
+            id: "note-1".into(), owner_id: snapshot.cards[0].id.clone(),
+            content_json: r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Question"}]}]}"#.into(),
+            anchor: Some(NoteAnchor { from: 1, to: 6 }),
+        });
+        let saved = DocumentRepository::save(path.clone(), editable).unwrap();
+        let loaded = DocumentRepository::load(path.clone()).unwrap();
+        assert_eq!(loaded.notes.len(), 1);
+        assert_eq!(loaded.notes[0].anchor, Some(NoteAnchor { from: 1, to: 6 }));
+        let revision: EditableDocumentSnapshot = serde_json::from_str(&revision_body(&path, &saved.revision_id)).unwrap();
+        assert_eq!(revision.notes[0].id, "note-1");
+        let connection = open_connection(&path).unwrap();
+        assert!(connection.execute("DELETE FROM cards", []).unwrap_err().to_string().contains("card notes"));
+        drop(connection);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn blank_notes_are_omitted_from_live_storage_and_revisions() {
+        let path = temp_document_path("blank-notes");
+        DocumentRepository::create(path.clone()).unwrap();
+        let snapshot = DocumentRepository::load(path.clone()).unwrap();
+        let mut editable = EditableDocumentSnapshot::from(&snapshot);
+        editable.notes.push(CardNote {
+            id: "blank".into(),
+            owner_id: snapshot.cards[0].id.clone(),
+            content_json: r#"{"type":"doc","content":[{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph"}]}]}]}"#.into(),
+            anchor: None,
+        });
+        let saved = DocumentRepository::save(path.clone(), editable).unwrap();
+        assert!(DocumentRepository::load(path.clone()).unwrap().notes.is_empty());
+        let revision: EditableDocumentSnapshot =
+            serde_json::from_str(&revision_body(&path, &saved.revision_id)).unwrap();
+        assert!(revision.notes.is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn passage_anchors_round_trip_content_and_revisions_and_clean_deleted_targets() {
         let path = temp_document_path("passage-anchors");
         DocumentRepository::create(path.clone()).unwrap();
         let snapshot = DocumentRepository::load(path.clone()).unwrap();
         let root = snapshot.cards[0].clone();
         let mut editable = EditableDocumentSnapshot {
+            notes: Vec::new(),
             base_revision_id: None,
             manuscript_aware: true,
             manuscript: None,
@@ -1166,6 +1275,7 @@ mod tests {
         DocumentRepository::save(
             path.clone(),
             EditableDocumentSnapshot {
+                notes: Vec::new(),
                 base_revision_id: None,
                 manuscript_aware: true,
                 manuscript: None,

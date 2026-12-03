@@ -1,4 +1,5 @@
-import { act } from "react";
+import { act, type ComponentProps } from "react";
+import type { Editor } from "@tiptap/react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/app/App";
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   forceSaveCurrentDocument: vi.fn(),
   listDocumentHistory: vi.fn(),
   loadHistoricalSnapshot: vi.fn(),
+  useRealWorkspace: false,
   listen: vi.fn(),
   loadLocalIntegrationStatuses: vi.fn(),
   openDocumentAtPath: vi.fn(),
@@ -48,6 +50,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "existing_document_paths") return mocks.existingDocumentPaths(args.paths);
     if (command === "list_document_history") return mocks.listDocumentHistory();
     if (command === "load_historical_snapshot") return mocks.loadHistoricalSnapshot();
+    if (command === "load_current_document") return Promise.resolve(useDocumentStore.getState().snapshot);
+    if (command === "list_current_document_directory") return Promise.resolve({
+      currentDocumentPath: useDocumentStore.getState().snapshot?.summary.path,
+      entries: [], folderName: "tmp", folderPath: "/tmp", parentFolderPath: "/",
+    });
     return Promise.resolve([]);
   },
 }));
@@ -87,20 +94,24 @@ vi.mock("../src/storage/documentSnapshots", async (importOriginal) => ({
     mocks.saveDocumentSnapshotAtPath(...args),
 }));
 
-vi.mock("../src/components/DocumentWorkspace", () => ({
-  DocumentWorkspace: ({ onDocumentDeleted, onDocumentCreated }: {
-    onDocumentDeleted: (path: string) => void;
-    onDocumentCreated: (document: ReturnType<typeof makeDocumentSnapshot>["summary"]) => void;
-  }) => (
+vi.mock("../src/components/DocumentWorkspace", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/components/DocumentWorkspace")>();
+  return {
+    DocumentWorkspace: (props: ComponentProps<typeof actual.DocumentWorkspace>) => mocks.useRealWorkspace
+      ? <actual.DocumentWorkspace {...props} /> : (
     <div data-testid="document-workspace">
-      <button data-testid="trash-current" onClick={() => onDocumentDeleted(useAppStore.getState().activeDocument!.path)} />
-      <button data-testid="trash-other" onClick={() => onDocumentDeleted("/tmp/other.fable")} />
-      <button data-testid="create-in-directory" onClick={() => onDocumentCreated({
+      <button data-testid="trash-current" onClick={() => props.onDocumentDeleted?.(useAppStore.getState().activeDocument!.path)} />
+      <button data-testid="trash-other" onClick={() => props.onDocumentDeleted?.("/tmp/other.fable")} />
+      <button data-testid="create-in-directory" onClick={() => props.onDocumentCreated?.({
         documentId: "new-doc", name: "Untitled", openedAtMs: 2, path: "/tmp/Untitled.fable",
       })} />
     </div>
-  ),
-}));
+    ),
+  };
+});
+
+vi.mock("../src/storage/useDocumentAutosave", () => ({ useDocumentAutosave: () => {} }));
+vi.mock("../src/storage/useExternalDocumentReload", () => ({ useExternalDocumentReload: () => {} }));
 
 vi.mock("../src/components/FeedbackDialog", () => ({
   FeedbackDialog: () => <div />,
@@ -359,6 +370,73 @@ describe("App native menu handling", () => {
       await act(async () => finishRevalidation({ ...page, entries: [] }));
     } finally {
       await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it.each([1440, 620])("brings the last toggled panel forward and retains the History selection at %d px", async (width) => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const snapshot = makeDocumentSnapshot();
+    mocks.useRealWorkspace = true;
+    mocks.listDocumentHistory.mockResolvedValue({
+      entries: [{ id: "past", createdAtMs: 1, sequence: 1 }], headId: null,
+      selectedRetained: true, maintenanceAtMs: null, hasMore: false, previousVisible: {},
+    });
+    mocks.loadHistoricalSnapshot.mockResolvedValue(snapshot);
+    const historyPanel = () => container.querySelector<HTMLElement>('[aria-label="Document history"]');
+    const historyPreview = () => container.querySelector<HTMLElement>('[aria-label="Historical preview"]');
+    const notesPanel = () => container.querySelector<HTMLElement>('[aria-label="Card notes"]');
+    const action = (id: NativeMenuAction) => act(async () => dispatchNativeMenuAction(id));
+    try {
+      await act(async () => root.render(<App />));
+      await act(async () => {
+        useAppStore.getState().setDocument(snapshot.summary);
+        useDocumentStore.getState().hydrateSnapshot(snapshot);
+      });
+
+      await action("note-toggle");
+      expect(notesPanel()?.hidden).toBe(false);
+      await action("show-history");
+      expect(notesPanel()).toBeNull();
+      expect(historyPanel()?.hidden).toBe(false);
+      await action("show-history");
+      expect(historyPanel()).toBeNull();
+      expect(notesPanel()?.hidden).toBe(false);
+
+      await action("show-history");
+      const historicalRow = historyPanel()!.querySelectorAll<HTMLButtonElement>("[data-history-entry]")[1]!;
+      await act(async () => historicalRow.click());
+      expect(useDocumentStore.getState().historicalPreview).toBe(true);
+
+      await action("note-toggle");
+      expect(historyPanel()?.hidden).toBe(true);
+      expect(historyPreview()?.hidden).toBe(true);
+      expect(notesPanel()?.querySelector('[aria-label="New note"]')).toBeTruthy();
+      expect(useDocumentStore.getState().historicalPreview).toBe(false);
+      expect(useAppStore.getState().mode).toBe("editing");
+      const editor = notesPanel()?.querySelector<HTMLElement & { editor: Editor }>(".ProseMirror")?.editor;
+      expect(editor).toBeDefined();
+      await act(async () => { editor!.commands.insertContent("Working note"); });
+      expect(useDocumentStore.getState().snapshot?.notes).toHaveLength(1);
+      await action("show-history");
+      expect(notesPanel()).toBeNull();
+      expect(historyPreview()?.hidden).toBe(false);
+      expect(historicalRow.getAttribute("aria-current")).toBe("true");
+      expect(useDocumentStore.getState().historicalPreview).toBe(true);
+
+      await action("note-toggle");
+      await act(async () => container.querySelector<HTMLButtonElement>('.fc-notes-panel [aria-label="Close Notes"]')!.click());
+      expect(notesPanel()).toBeNull();
+      expect(historyPreview()?.hidden).toBe(false);
+      expect(historicalRow.getAttribute("aria-current")).toBe("true");
+    } finally {
+      await act(async () => root.unmount());
+      mocks.useRealWorkspace = false;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
       container.remove();
     }
   });
@@ -962,6 +1040,33 @@ describe("App native menu handling", () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it("keeps the Notes toggle in the palette and removes the Edit and Delete Note entries", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const snapshot = makeDocumentSnapshot();
+    try {
+      await act(async () => root.render(<App />));
+      await act(async () => {
+        useAppStore.getState().setDocument(snapshot.summary);
+        useDocumentStore.getState().hydrateSnapshot(snapshot);
+      });
+      await act(async () => dispatchNativeMenuAction("command-palette"));
+      const input = container.querySelector<HTMLInputElement>("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "note");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(container.textContent).toContain("Toggle Notes Panel");
+      expect(container.textContent).toContain("Add Note");
+      expect(container.textContent).not.toContain("Edit Note");
+      expect(container.textContent).not.toContain("Delete Note");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 
   it.each([

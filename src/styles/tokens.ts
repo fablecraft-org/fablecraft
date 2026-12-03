@@ -209,15 +209,8 @@ const uiTokens = {
     compactTop: 12,
     titleReserve: 88,
   },
-  documentTitle: {
-    controlsInset: 80,
-    fade: 32,
-    fontSize: 13,
-    fontWeight: 500,
-    height: 32,
-    maxWidth: 520,
-    padding: 16,
-  },
+  documentTitleGap: 6,
+  windowTitleStripHeight: 32,
   windowDragHeight: 128,
   radius: {
     card: 6,
@@ -343,13 +336,8 @@ function buildCssVariables(preferences: UiPreferences): CssVariableMap {
     "--fc-content-size": textSizeTokens[preferences.textSize],
     "--fc-font-content": fonts.content,
     "--fc-font-ui": fonts.ui,
-    "--fc-document-title-controls-inset": `${uiTokens.documentTitle.controlsInset}px`,
-    "--fc-document-title-fade": `${uiTokens.documentTitle.fade}px`,
-    "--fc-document-title-font-size": `${uiTokens.documentTitle.fontSize}px`,
-    "--fc-document-title-font-weight": `${uiTokens.documentTitle.fontWeight}`,
-    "--fc-document-title-height": `${uiTokens.documentTitle.height}px`,
-    "--fc-document-title-max-width": `${uiTokens.documentTitle.maxWidth}px`,
-    "--fc-document-title-padding": `${uiTokens.documentTitle.padding}px`,
+    "--fc-document-title-gap": `${uiTokens.documentTitleGap}px`,
+    "--fc-window-title-strip-height": `${uiTokens.windowTitleStripHeight}px`,
     "--fc-window-drag-height": `${uiTokens.windowDragHeight}px`,
     "--fc-radius-card": `${uiTokens.radius.card}px`,
     "--fc-radius-pill": `${uiTokens.radius.pill}px`,
@@ -373,7 +361,7 @@ export { defaultUiPreferences, uiTokens };
 export const manuscriptLayoutTokens = {
   proseMinimum: 360,
   controlGap: 8,
-  linkBarWidth: 4,
+  linkBarWidth: 2,
   panePadding: 32,
   touchPanePadding: 24,
   topInset: 54,
@@ -383,7 +371,9 @@ export const manuscriptLayoutTokens = {
 };
 
 export const historyLayoutTokens = {
-  timelineWidth: 252,
+  timelineWidth: 312,
+  timelineInlinePadding: 20,
+  currentMinHeight: 52,
   narrowWidth: 800,
   gap: 12,
   padding: 16,

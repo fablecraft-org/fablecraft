@@ -6,10 +6,11 @@ import type { DocumentSummary } from "../types/document";
 const historyRangeSchema = z.object({ from: z.number().int().nonnegative(), to: z.number().int().nonnegative() });
 const historyChangeSchema = z.object({
   description: z.string(),
-  kind: z.enum(["cardAdded", "cardDeleted", "cardMoved", "cardEdited", "manuscript"]),
+  kind: z.enum(["cardAdded", "cardDeleted", "cardMoved", "cardEdited", "note", "manuscript"]),
   card: z.object({ id: z.string(), label: z.string() }).optional(),
   characters: z.object({ added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }).optional(),
   cardId: z.string().optional(),
+  noteId: z.string().optional(),
   passage: historyRangeSchema.optional(),
   cardRange: historyRangeSchema.optional(),
   addedRanges: z.array(historyRangeSchema).optional(),

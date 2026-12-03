@@ -6,12 +6,37 @@ import {
   pasteCardClipboardPayloadWithResult,
   removeCutSubtree,
 } from "../src/domain/document/clipboard";
-import { contentJsonForPlainText } from "../src/domain/document/content";
+import { cardContent, contentJsonForPlainText, contentText, replaceCardContent } from "../src/domain/document/content";
 import { EMPTY_EDITOR_DOCUMENT_JSON } from "../src/domain/document/editorDocument";
 import { createChildCard } from "../src/domain/document/tree";
 import { makeDocumentSnapshot } from "./documentSnapshotFactory";
 
 describe("document card clipboard operations", () => {
+  it("moves anchored and descendant notes when cutting the only root and remaps expanded link offsets across documents", () => {
+    const ownerProse = JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [
+      { type: "cardLink", attrs: { targetCardId: "external-card", label: "A02" } },
+      { type: "text", text: "target" },
+    ] }] });
+    const source = replaceCardContent(makeDocumentSnapshot(), { cardId: "card-root", contentJson: ownerProse });
+    source.notes = [
+      { id: "root-note", ownerId: "card-root", contentJson: contentJsonForPlainText("Root note"), anchor: { from: 2, to: 8 } },
+      { id: "child-note", ownerId: "card-a", contentJson: contentJsonForPlainText("Child note"), anchor: null },
+    ];
+    const payload = createCardCutPayload(source, "card-root");
+    const remainder = removeCutSubtree(source, "card-root");
+    expect(remainder.notes ?? []).toEqual([]);
+    expect(cardContent(remainder, "card-root")).toBe(EMPTY_EDITOR_DOCUMENT_JSON);
+
+    const destination = makeDocumentSnapshot();
+    destination.summary.documentId = "destination";
+    let id = 0;
+    const { snapshot, pastedRootCardId } = pasteCardClipboardPayloadWithResult(destination, "card-a", payload, () => `new-${++id}`);
+    const [rootNote, childNote] = snapshot.notes ?? [];
+    expect(rootNote).toMatchObject({ ownerId: pastedRootCardId, anchor: { from: 4, to: 10 } });
+    expect(contentText(cardContent(snapshot, pastedRootCardId))).toBe("A02target");
+    expect(childNote).toMatchObject({ ownerId: "new-1", anchor: null });
+  });
+
   const formattedContentJson = JSON.stringify({
     content: [
       {

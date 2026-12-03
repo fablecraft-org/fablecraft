@@ -17,6 +17,10 @@ interface LinkNode {
   content?: LinkNode[];
 }
 
+export function cardLinkFallbackText(label: unknown) {
+  return String(label ?? "Missing card");
+}
+
 /** Null mappings become ordinary text, so cross-document paste cannot misdirect links. */
 export function mapCardLinks(contentJson: string, mapId: (id: string) => string | null) {
   if (!contentJson.includes(`"${CARD_LINK_NODE}"`)) return contentJson;
@@ -27,7 +31,7 @@ export function mapCardLinks(contentJson: string, mapId: (id: string) => string 
       const id = typeof node.attrs?.targetCardId === "string" ? mapId(node.attrs.targetCardId) : null;
       return id
         ? { ...node, attrs: { ...node.attrs, targetCardId: id } }
-        : { type: "text", text: String(node.attrs?.label ?? "Missing card") };
+        : { type: "text", text: cardLinkFallbackText(node.attrs?.label) };
     }
     return node.content ? { ...node, content: node.content.map(visit) } : node;
   }

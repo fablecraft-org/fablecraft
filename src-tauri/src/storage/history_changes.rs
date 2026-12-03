@@ -19,6 +19,8 @@ pub struct HistoryChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     card_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    note_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     passage: Option<Passage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     card_range: Option<Passage>,
@@ -317,6 +319,7 @@ pub(super) fn changes_between(
                 }),
                 characters,
                 card_id: Some(card.id.clone()),
+                note_id: None,
                 passage: None,
                 card_range,
                 added_ranges,
@@ -375,6 +378,7 @@ pub(super) fn changes_between(
                     &Value::Null,
                 )),
                 card_id: old.deletion_target(card, &new),
+                note_id: None,
                 passage: None,
                 card_range: None,
                 added_ranges: Vec::new(),
@@ -432,9 +436,54 @@ pub(super) fn changes_between(
             card: None,
             characters: Some(manuscript_characters),
             card_id: None,
+            note_id: None,
             passage: Some(passage),
             card_range: None,
             added_ranges,
+        });
+    }
+    let old_notes: HashMap<_, _> = before.notes.iter().map(|note| (note.id.as_str(), note)).collect();
+    let new_notes: HashMap<_, _> = after.notes.iter().map(|note| (note.id.as_str(), note)).collect();
+    let note_order = |notes: &[super::CardNote]| {
+        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        for note in notes {
+            owners.entry(note.owner_id.clone()).or_default().push(note.id.clone());
+        }
+        owners
+    };
+    let old_note_order = note_order(&before.notes);
+    let new_note_order = note_order(&after.notes);
+    for (previous, current) in after.notes.iter().map(|note| (old_notes.get(note.id.as_str()).copied(), Some(note)))
+        .chain(before.notes.iter().filter(|note| !new_notes.contains_key(note.id.as_str())).map(|note| (Some(note), None)))
+    {
+        let entry = current.or(previous).expect("note exists on one side");
+        let action = match (previous, current) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "deleted",
+            (Some(left), Some(right)) if left.owner_id != right.owner_id => "moved",
+            (Some(left), Some(right)) if left.content_json != right.content_json || left.anchor != right.anchor => "edited",
+            (Some(_), Some(_)) if old_note_order.get(&entry.owner_id) != new_note_order.get(&entry.owner_id)
+                && old_note_order.get(&entry.owner_id).is_some_and(|ids| {
+                    let next = &new_note_order[&entry.owner_id];
+                    ids.iter().filter(|id| next.contains(id)).ne(next.iter().filter(|id| ids.contains(id)))
+                }) => "reordered",
+            _ => continue,
+        };
+        let owner_label = new.numbers.get(&entry.owner_id).or_else(|| old.numbers.get(&entry.owner_id));
+        let owner = new.contains(&entry.owner_id).then(|| entry.owner_id.clone());
+        changes.push(HistoryChange {
+            description: format!("Note {action} on {}", owner_label.map_or("card", String::as_str)),
+            kind: "note",
+            card: owner_label.map(|label| ChangedCard { id: entry.owner_id.clone(), label: label.clone() }),
+            characters: Some(character_change(
+                &previous.map_or(Value::Null, |note| parse_prose(&note.content_json)),
+                &current.map_or(Value::Null, |note| parse_prose(&note.content_json)),
+            )),
+            card_id: owner,
+            note_id: current.map(|note| note.id.clone()),
+            passage: None,
+            card_range: None,
+            added_ranges: Vec::new(),
         });
     }
     changes
@@ -459,6 +508,7 @@ mod tests {
         prose: Option<&str>,
     ) -> EditableDocumentSnapshot {
         EditableDocumentSnapshot {
+            notes: Vec::new(),
             cards: records
                 .iter()
                 .map(|(id, parent, order, _)| CardRecord {

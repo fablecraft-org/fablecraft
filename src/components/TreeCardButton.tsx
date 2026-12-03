@@ -7,6 +7,8 @@ import type { HistoryTextRange } from "./historyAdditions";
 interface TreeCardButtonProps {
   manuscriptTarget?: string;
   manuscriptFooter?: ReactNode;
+  documentTitle?: ReactNode;
+  noteBadge?: ReactNode;
   cardLabels?: Record<string, string>;
   onOpenCardLink?: (cardId: string) => void;
   isReference?: boolean;
@@ -14,6 +16,7 @@ interface TreeCardButtonProps {
   onEdit?: () => void;
   viewportTop?: number | null;
   borderColor: string;
+  noteAnchor?: { from: number; to: number };
   cardLabel?: string;
   contentJson: string;
   historyAdditions?: readonly HistoryTextRange[];
@@ -34,9 +37,9 @@ interface TreeCardButtonProps {
 }
 
 export function TreeCardButton({
-  cardLabels, onOpenCardLink, manuscriptTarget, manuscriptFooter,
+  cardLabels, onOpenCardLink, manuscriptTarget, manuscriptFooter, documentTitle, noteBadge,
   isReference = false, appearanceId, onEdit, viewportTop,
-  borderColor,
+  noteAnchor,
   cardLabel,
   contentJson,
   historyAdditions,
@@ -57,7 +60,7 @@ export function TreeCardButton({
 }: TreeCardButtonProps) {
   const buttonRef = useRef<HTMLDivElement | null>(null);
   const horizontalPadding = titleOnly ? 20 : isActive ? 33 : 34;
-  const topPadding = titleOnly ? 18 : isActive ? 40 : 42;
+  const topPadding = titleOnly ? (noteBadge ? 34 : 18) : isActive ? 40 : 42;
   const bottomPadding = titleOnly ? 18 : isActive ? 23 : 24;
   const showActiveStyle = isActive && paneActive;
   const renderedShadow = titleOnly
@@ -95,6 +98,12 @@ export function TreeCardButton({
     };
   }, [contentJson, onMeasureHeight]);
 
+  const preview = (
+    <CardContentPreview cardLabels={cardLabels} onOpenCardLink={onOpenCardLink} contentJson={contentJson} placeholder={placeholder}
+      historyAdditions={historyAdditions} noteAnchor={noteAnchor}
+      activeAnchoredChildId={activeAnchoredChildId} onOpenAnchoredChild={onOpenAnchoredChild} />
+  );
+
   return (
     <div
       data-manuscript-target={manuscriptTarget}
@@ -109,6 +118,7 @@ export function TreeCardButton({
         borderWidth: "0px",
         boxShadow: renderedShadow,
         backgroundColor: renderedSurface,
+        "--fc-card-content-inset": `${horizontalPadding}px`,
         left: `calc(50% + ${x}px)`,
         minHeight: minHeight ? `${minHeight}px` : undefined,
         opacity: "1",
@@ -123,8 +133,9 @@ export function TreeCardButton({
         zIndex: isActive ? 2 : 1,
       } as CSSProperties}
     >
+      {documentTitle}
       {cardLabel ? (
-        <CardIdentity cardLabel={cardLabel} descendantCount={titleOnly ? 0 : descendantCount} compact={titleOnly} isReference={isReference} />
+        <CardIdentity cardLabel={cardLabel} descendantCount={titleOnly ? 0 : descendantCount} compact={titleOnly} isReference={isReference} noteBadge={noteBadge} />
       ) : null}
       {titleOnly ? (
         <p
@@ -137,11 +148,7 @@ export function TreeCardButton({
         >
           {contentTitlePreview(contentJson)}
         </p>
-      ) : (
-        <CardContentPreview cardLabels={cardLabels} onOpenCardLink={onOpenCardLink} contentJson={contentJson} placeholder={placeholder}
-          historyAdditions={historyAdditions}
-          activeAnchoredChildId={activeAnchoredChildId} onOpenAnchoredChild={onOpenAnchoredChild} />
-      )}
+      ) : preview}
       {manuscriptFooter}
     </div>
   );

@@ -43,8 +43,9 @@ body[data-fc-runtime="web"] {
 }
 
 .fc-desktop-shell:has(.fc-manuscript-pane:not([hidden])) .fc-window-drag-region,
-.fc-desktop-shell:has(.fc-history-workspace[data-history="true"]) .fc-window-drag-region {
-  height: var(--fc-document-title-height);
+.fc-desktop-shell:has(.fc-history-workspace[data-history="true"]) .fc-window-drag-region,
+.fc-desktop-shell:has(.fc-notes-workspace[data-notes-open="true"]) .fc-window-drag-region {
+  height: var(--fc-window-title-strip-height);
 }
 
 .fc-card-identity {
@@ -105,45 +106,17 @@ body[data-fc-runtime="web"] {
 }
 
 .fc-document-title {
+  --fc-heading-one-base: var(--fc-content-size);
   position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 10;
-  isolation: isolate;
-  max-width: min(var(--fc-document-title-max-width), calc(100% - 2 * var(--fc-document-title-controls-inset)));
-  padding: 0 var(--fc-document-title-padding);
-  text-align: center;
-  pointer-events: none;
-  font-family: var(--fc-font-ui);
-  font-size: var(--fc-document-title-font-size);
-  font-weight: var(--fc-document-title-font-weight);
-  line-height: var(--fc-document-title-height);
-  color: var(--fc-color-text);
-}
-
-.fc-document-title span {
-  display: block;
+  inset-inline: var(--fc-card-content-inset);
+  inset-block-end: calc(100% + var(--fc-document-title-gap));
   overflow: hidden;
+  color: var(--fc-color-text);
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.fc-document-title::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0 calc(-1 * var(--fc-document-title-fade)) calc(-1 * var(--fc-document-title-fade));
-  background: var(--fc-color-app);
-  /* Keep the whole label opaque, then fade into the workspace on three edges. */
-  -webkit-mask-image:
-    linear-gradient(to right, transparent, #000 var(--fc-document-title-fade), #000 calc(100% - var(--fc-document-title-fade)), transparent),
-    linear-gradient(to bottom, #000 calc(100% - var(--fc-document-title-fade)), transparent);
-  -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(to right, transparent, #000 var(--fc-document-title-fade), #000 calc(100% - var(--fc-document-title-fade)), transparent),
-    linear-gradient(to bottom, #000 calc(100% - var(--fc-document-title-fade)), transparent);
-  mask-composite: intersect;
+  pointer-events: none;
+  user-select: none;
 }
 
 button,
@@ -209,24 +182,26 @@ code {
   margin-top: 0.35rem;
 }
 
-.fc-editor h1,
-.fc-editor h2,
-.fc-editor h3 {
+.fc-editor :is(h1, h2, h3),
+.fc-document-title,
+.fc-history-timeline > .fc-history-toolbar h2 {
   font-family: var(--fc-font-content);
   font-weight: 600;
   line-height: 1.2;
   margin: 0;
 }
 
-.fc-editor h1 {
-  font-size: 1.65em;
+.fc-editor h1,
+.fc-document-title {
+  font-size: calc(1.65 * var(--fc-heading-one-base, 1em));
 }
 
 .fc-editor h2 {
   font-size: 1.4em;
 }
 
-.fc-editor h3 {
+.fc-editor h3,
+.fc-history-timeline > .fc-history-toolbar h2 {
   font-size: 1.2em;
 }
 
@@ -347,9 +322,9 @@ code {
 
 .fc-desktop-shell .fc-manuscript-pane {
   /* Keep scrolling prose below the draggable title strip. */
-  height: calc(100% - var(--fc-document-title-height));
-  margin-top: var(--fc-document-title-height);
-  padding-top: calc(var(--fc-manuscript-top) - var(--fc-document-title-height));
+  height: calc(100% - var(--fc-window-title-strip-height));
+  margin-top: var(--fc-window-title-strip-height);
+  padding-top: calc(var(--fc-manuscript-top) - var(--fc-window-title-strip-height));
 }
 
 .fc-manuscript-writing, .fc-manuscript-panel {
@@ -518,6 +493,8 @@ code {
 }
 
 .fc-history-timeline {
+  --fc-timeline-row-padding: calc(var(--fc-history-gap) / 2);
+  --fc-timeline-row-border-width: 1px;
   grid-area: 1 / 2;
   min-width: 0;
   min-height: 0;
@@ -534,8 +511,14 @@ code {
 
 .fc-history-timeline > .fc-history-toolbar {
   flex: none;
-  padding-inline: var(--fc-history-padding);
-  padding-block-start: calc(var(--fc-document-title-height) + var(--fc-history-padding));
+  font-size: var(--fc-content-size);
+  padding-inline: var(--fc-history-timeline-inline-padding);
+  padding-block-start: calc(var(--fc-window-title-strip-height) + var(--fc-history-padding));
+}
+
+.fc-history-timeline > .fc-history-toolbar h2 {
+  margin-inline-start: calc(var(--fc-timeline-row-padding) + var(--fc-timeline-row-border-width));
+  margin-inline-end: auto;
 }
 
 .fc-history-entries {
@@ -543,7 +526,7 @@ code {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-inline: var(--fc-history-padding);
+  padding-inline: var(--fc-history-timeline-inline-padding);
   padding-block-end: var(--fc-history-padding);
   background: inherit;
 }
@@ -588,11 +571,10 @@ code {
 .fc-history-current-bar {
   flex: none;
   padding: var(--fc-history-padding);
-  padding-block-start: calc(var(--fc-document-title-height) + var(--fc-history-padding));
+  padding-block-start: calc(var(--fc-window-title-strip-height) + var(--fc-history-padding));
   border-bottom: 1px solid var(--fc-color-border);
 }
 
-.fc-history-toolbar h2,
 .fc-history-confirm h2 {
   font-family: var(--fc-font-content);
   font-size: 1.25rem;
@@ -613,9 +595,15 @@ code {
   gap: calc(var(--fc-history-gap) / 3);
   width: 100%;
   margin-block-start: var(--fc-history-gap);
+  padding: var(--fc-timeline-row-padding);
   text-align: start;
   background: transparent;
-  border-color: transparent;
+  border: var(--fc-timeline-row-border-width) solid transparent;
+}
+
+.fc-history-workspace .fc-history-timeline .fc-history-row-current {
+  min-block-size: var(--fc-history-current-min-height);
+  align-content: center;
 }
 
 .fc-history-timeline .fc-history-row[aria-current="true"],
@@ -669,7 +657,7 @@ code {
 }
 
 .fc-history-preview > p {
-  padding: calc(var(--fc-document-title-height) + var(--fc-history-padding)) var(--fc-history-padding) var(--fc-history-padding);
+  padding: calc(var(--fc-window-title-strip-height) + var(--fc-history-padding)) var(--fc-history-padding) var(--fc-history-padding);
 }
 
 .fc-history-current-bar ~ p {
@@ -683,7 +671,7 @@ code {
 .fc-history-empty-manuscript {
   color: var(--fc-color-muted);
   padding: var(--fc-history-padding);
-  padding-block-start: calc(var(--fc-document-title-height) + var(--fc-history-padding));
+  padding-block-start: calc(var(--fc-window-title-strip-height) + var(--fc-history-padding));
 }
 
 .fc-workspace[data-history-preview="true"] .fc-editor {
@@ -705,4 +693,97 @@ code {
   border-color: transparent;
   font-size: 1.25rem;
   line-height: 1;
+}
+
+.fc-notes-workspace[data-notes-open="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(var(--fc-history-width), 46%);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.fc-notes-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.fc-notes-panel > .fc-history-timeline {
+  --fc-timeline-row-padding: var(--fc-history-gap);
+  --fc-timeline-row-border-width: 0px;
+  grid-area: 1 / 1;
+}
+
+.fc-notes-panel .fc-history-entries > p:first-child {
+  margin-block-start: var(--fc-history-gap);
+}
+
+.fc-notes-panel .fc-note-row {
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+
+.fc-notes-panel .fc-note-placeholder {
+  color: var(--fc-color-muted);
+  font: var(--fc-content-size)/var(--fc-content-line-height) var(--fc-font-content);
+}
+
+.fc-card-note-badge {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fc-card-identity-gap);
+  height: var(--fc-descendant-badge-height);
+  color: inherit;
+  font: 600 10px/1 var(--fc-font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-manuscript-backlinks :is(.fc-manuscript-backlink-reveal, .fc-manuscript-overflow) {
+  color: var(--fc-color-card-label);
+}
+
+.fc-card-note-badge:is(:hover, :focus-visible),
+.fc-manuscript-backlinks :is(.fc-manuscript-backlink-reveal, .fc-manuscript-overflow):is(:hover, :focus-visible) {
+  color: var(--fc-color-text);
+}
+
+.fc-manuscript-backlinks .fc-manuscript-backlink-reveal {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  text-align: left;
+}
+
+.fc-footer-snippet-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-note-anchor {
+  background: var(--fc-color-passage-highlight);
+  text-decoration: underline dotted var(--fc-color-border);
+}
+
+.fc-note-picker {
+  position: absolute;
+  z-index: 10;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  gap: 4px;
+  width: min(90%, var(--fc-card-width));
+  max-height: 55%;
+  overflow: auto;
+  padding: 12px;
+  background: var(--fc-color-surface-strong);
+  box-shadow: var(--fc-shadow-elevated);
+}
+
+.fc-note-picker button {
+  padding: 7px 10px;
+  text-align: left;
 }

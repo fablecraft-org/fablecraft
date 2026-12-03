@@ -907,7 +907,12 @@ describe("DocumentWorkspace", () => {
     expect(container.textContent).not.toContain("Fables");
     expect(container.textContent).not.toContain("FOLDER");
     expect(container.textContent).not.toContain("FABLE");
-    expect(container.querySelector('[data-testid="document-title"]')?.textContent).toBe("Story");
+    const title = container.querySelector<HTMLElement>('[data-testid="document-title"]');
+    expect(title?.textContent).toBe("Story");
+    expect(title?.tagName).toBe("H1");
+    expect(title?.closest("[data-appearance-id]")?.textContent).toContain("A01");
+    expect(title?.hasAttribute("tabindex")).toBe(false);
+    expect(title?.isContentEditable).toBe(false);
     expect(container.textContent).not.toContain("side-story.fable");
 
     const initialDirectoryCards = Array.from(
@@ -1862,7 +1867,7 @@ describe("DocumentWorkspace", () => {
     expect(container.textContent).not.toContain("FABLERobotics");
     expect(container.textContent).not.toContain("FABLEScratchpad");
     expect(container.querySelector('[data-testid="active-card-shell"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="document-title"]')?.textContent).toBe("Robotics");
+    expect(container.querySelector('[data-testid="document-title"]')).toBeNull();
     expect(container.querySelector('[data-testid="directory-card"]')).toBeNull();
 
     await act(async () => {

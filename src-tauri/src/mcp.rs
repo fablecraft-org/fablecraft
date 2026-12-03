@@ -552,6 +552,7 @@ fn read_subtree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResul
                 "card": payload["card"].clone(),
                 "content": payload["content"].clone(),
                 "depth": depth,
+                "notes": payload["notes"].clone(),
                 "plainText": payload["plainText"].clone(),
             }))
         })
@@ -606,6 +607,10 @@ fn mutate_card_text(
     let next_snapshot = DocumentSnapshot {
         cards: snapshot.cards.clone(),
         contents: next_contents,
+        notes: snapshot.notes.iter().cloned().map(|mut note| {
+            if note.owner_id == card_id { note.anchor = None; }
+            note
+        }).collect(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -829,6 +834,7 @@ fn save_and_reload(path: PathBuf, snapshot: DocumentSnapshot) -> AppResult<Docum
 
 fn editable_snapshot(snapshot: &DocumentSnapshot) -> EditableDocumentSnapshot {
     let mut editable = EditableDocumentSnapshot::from(snapshot);
+    editable.notes.retain(|note| editable.cards.iter().any(|card| card.id == note.owner_id));
     if let Some(prose) = &mut editable.manuscript {
         crate::storage::manuscript::retain_targets(prose, &editable.cards);
     }
@@ -876,6 +882,7 @@ fn create_child_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: sort_contents(next_contents),
+        notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -946,6 +953,7 @@ fn create_sibling_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: sort_contents(next_contents),
+        notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -1048,6 +1056,7 @@ fn move_card_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: snapshot.contents.clone(),
+        notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -1210,6 +1219,7 @@ fn wrap_cards_in_parent_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: sort_contents(next_contents),
+        notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -1248,6 +1258,7 @@ fn delete_card_subtree_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: sort_contents(next_contents),
+        notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
         summary: snapshot.summary.clone(),
@@ -1565,6 +1576,7 @@ fn card_payload(snapshot: &DocumentSnapshot, card_id: &str) -> AppResult<Value> 
     Ok(json!({
         "card": card,
         "childCardIds": child_card_ids,
+        "notes": snapshot.notes.iter().filter(|note| note.owner_id == card_id).collect::<Vec<_>>(),
         "content": content_value,
         "plainText": collect_text(&content_value).trim().to_string(),
     }))
@@ -1922,7 +1934,8 @@ mod tests {
                         .expect("content should serialize"),
                 },
             ],
-            manuscript: snapshot.manuscript.clone(),
+            notes: snapshot.notes.clone(),
+        manuscript: snapshot.manuscript.clone(),
             revisions: snapshot.revisions.clone(),
             summary: snapshot.summary.clone(),
         };
@@ -2372,7 +2385,8 @@ mod tests {
                         .expect("content should serialize"),
                 },
             ],
-            manuscript: snapshot.manuscript.clone(),
+            notes: snapshot.notes.clone(),
+        manuscript: snapshot.manuscript.clone(),
             revisions: snapshot.revisions.clone(),
             summary: snapshot.summary.clone(),
         };
@@ -2523,7 +2537,8 @@ mod tests {
                         .expect("content should serialize"),
                 },
             ],
-            manuscript: snapshot.manuscript.clone(),
+            notes: snapshot.notes.clone(),
+        manuscript: snapshot.manuscript.clone(),
             revisions: snapshot.revisions.clone(),
             summary: snapshot.summary.clone(),
         };

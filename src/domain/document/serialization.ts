@@ -2,6 +2,7 @@ import { pruneManuscriptTargets } from "./manuscript";
 import { normalizeCardLinkLabels } from "./cardLinks";
 import type { CardContentRecord, CardRecord, DocumentSnapshot, EditableDocumentSnapshot, RevisionRecord } from "./types";
 import { normalizePassageAnchors } from "./passageAnchors";
+import { isEmptyNoteContent } from "./editorDocument";
 
 function compareNullableStrings(left: string | null, right: string | null) {
   if (left === right) {
@@ -47,7 +48,10 @@ function normalizeRevisions(revisions: RevisionRecord[]) {
 export function normalizeEditableDocumentSnapshot(
   snapshot: EditableDocumentSnapshot,
 ): EditableDocumentSnapshot {
+  const owners = new Set(snapshot.cards.map((card) => card.id));
+  const notes = snapshot.notes?.filter((note) => owners.has(note.ownerId) && !isEmptyNoteContent(note.contentJson));
   return {
+    ...(notes?.length ? { notes } : {}),
     cards: normalizeCards(snapshot.cards),
     contents: normalizeContents(normalizeCardLinkLabels(snapshot.cards, normalizePassageAnchors(snapshot.cards, snapshot.contents))),
     documentId: snapshot.documentId,
@@ -56,7 +60,10 @@ export function normalizeEditableDocumentSnapshot(
 }
 
 export function normalizeDocumentSnapshot(snapshot: DocumentSnapshot): DocumentSnapshot {
+  const owners = new Set(snapshot.cards.map((card) => card.id));
+  const notes = snapshot.notes?.filter((note) => owners.has(note.ownerId) && !isEmptyNoteContent(note.contentJson));
   return {
+    ...(notes?.length ? { notes } : {}),
     cards: normalizeCards(snapshot.cards),
     contents: normalizeContents(normalizeCardLinkLabels(snapshot.cards, normalizePassageAnchors(snapshot.cards, snapshot.contents))),
     ...(snapshot.manuscript ? { manuscript: pruneManuscriptTargets(snapshot.manuscript, snapshot.cards) } : {}),
@@ -87,6 +94,7 @@ export function toEditableDocumentSnapshot(
       contents: snapshot.contents,
       documentId: snapshot.summary.documentId,
       manuscript: snapshot.manuscript,
+      notes: snapshot.notes,
     }),
     baseRevisionId: latestRevisionId(snapshot),
     manuscriptAware: true,
@@ -109,11 +117,17 @@ export function serializeDocumentRevisionSnapshot(snapshot: DocumentSnapshot) {
 
 export function serializeComparableDocumentSnapshot(snapshot: DocumentSnapshot) {
   const normalizedSnapshot = normalizeDocumentSnapshot(snapshot);
+  const manuscript = normalizedSnapshot.manuscript;
 
   return JSON.stringify({
     cards: normalizedSnapshot.cards,
     contents: normalizedSnapshot.contents,
-    manuscript: normalizedSnapshot.manuscript,
+    manuscript: manuscript && {
+      id: manuscript.id,
+      contentJson: manuscript.contentJson,
+      passages: manuscript.passages.map(({ id, from, to, targetCardIds }) => ({ id, from, to, targetCardIds })),
+    },
+    notes: normalizedSnapshot.notes,
     summary: comparableDocumentSummary(normalizedSnapshot),
   });
 }

@@ -1,3 +1,4 @@
+import type { CardNoteCommand } from "../components/cardNoteCommands";
 import { invoke } from "@tauri-apps/api/core";
 import type { ManuscriptCommand } from "../components/manuscriptCommands";
 
@@ -6,6 +7,7 @@ export const FRONTEND_MENU_ACTION_EVENT = "fablecraft:menu-action";
 
 export type NativeMenuAction =
   | ManuscriptCommand
+  | CardNoteCommand
   | "check-for-updates"
   | "command-palette"
   | "create-above"
@@ -108,7 +110,6 @@ export interface WorkspaceMenuState {
   manuscript: boolean;
   treeActive: boolean;
   splitFits: boolean;
-  link: boolean;
   dialog: boolean;
 }
 

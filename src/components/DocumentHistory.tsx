@@ -1,3 +1,4 @@
+import { TimelinePanel } from "./TimelinePanel";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { historyTime } from "../domain/document/historyTime";
 import { paneShortcut, type WorkspacePane } from "../domain/document/manuscriptLayout";
@@ -34,6 +35,8 @@ interface DocumentHistoryProps {
   treeViewMode?: WorkspaceViewMode;
   narrow: boolean;
   surfaceVisible: boolean;
+  visible?: boolean;
+  onPreviewChange?: (selected: boolean) => void;
   onPane: (pane: WorkspacePane) => void;
   onSurfaceVisible: (visible: boolean) => void;
   shortcutsSuspended: boolean;
@@ -46,19 +49,18 @@ function validatePreview(snapshot: DocumentSnapshot) {
   if (snapshot.manuscript) manuscriptSchema.nodeFromJSON(JSON.parse(snapshot.manuscript.contentJson)).check();
 }
 
-type PreviewFocus = Pick<HistoryChange, "cardId" | "passage" | "cardRange"> & { request: number };
+type PreviewFocus = Pick<HistoryChange, "cardId" | "noteId" | "passage" | "cardRange"> & { request: number };
 
-function comparisonMessage(comparison: HistoryComparison | undefined) {
+function comparisonMessage(comparison: Exclude<HistoryComparison, { status: "compared" }> | undefined) {
   if (!comparison) return "Comparing snapshots…";
-  if (comparison.status === "initial") return "Earliest retained snapshot";
-  if (comparison.status === "unavailable") return "Changes unavailable";
-  return "No document changes";
+  return comparison.status === "initial" ? "Earliest retained snapshot" : "Changes unavailable";
 }
 
 function SnapshotChangeSummary({ comparison }: { comparison: HistoryComparison | undefined }) {
-  if (comparison?.status !== "compared" || !comparison.changes.length) {
+  if (comparison?.status !== "compared") {
     return <span className="fc-history-muted">{comparisonMessage(comparison)}</span>;
   }
+  if (!comparison.changes.length) return null;
 
   const cards = new Map<string, { label: string; tone: string; descriptions: string[]; added: number; removed: number }>();
   let added = 0;
@@ -118,6 +120,7 @@ function comparableHistoryContent(snapshot: DocumentSnapshot) {
   const { cards, contents, manuscript } = snapshot;
   return JSON.stringify({
     cards,
+    notes: snapshot.notes?.length ? snapshot.notes : undefined,
     contents: contents.map(({ cardId, contentJson }) => ({ cardId, prose: decoded(contentJson) })),
     manuscript: manuscript && { ...manuscript, contentJson: decoded(manuscript.contentJson) },
   }, (_key, value: unknown) => {
@@ -130,7 +133,8 @@ function comparableHistoryContent(snapshot: DocumentSnapshot) {
 }
 
 export function DocumentHistory({
-  document, firstPage, current, session, pane, treeViewMode = "normal", narrow, surfaceVisible, shortcutsSuspended, onPane, onSurfaceVisible, onClose, onRestore,
+  document, firstPage, current, session, pane, treeViewMode = "normal", narrow, surfaceVisible,
+  visible = true, shortcutsSuspended, onPane, onSurfaceVisible, onPreviewChange, onClose, onRestore,
 }: DocumentHistoryProps) {
   const [now, setNow] = useState(Date.now);
   const [page, setPage] = useState<HistoryPage | null>(() => firstPage?.page ?? null);
@@ -169,6 +173,18 @@ export function DocumentHistory({
     (selected?.id === head || comparableHistoryContent(preview) === comparableHistoryContent(current))),
   [current, head, preview, selected]);
   const canRestore = Boolean(preview && selected && !expired && page?.headId === head && !matchesCurrent);
+
+  useLayoutEffect(() => {
+    if (!visible) {
+      setConfirmation(null);
+      return;
+    }
+    const previewWasFocused = timeline.current?.hidden || surfaceVisible;
+    const target = previewWasFocused && previewRegion.current
+      ? previewRegion.current
+      : timeline.current?.querySelector<HTMLElement>("[aria-current=true]");
+    target?.focus({ preventScroll: true });
+  }, [visible]);
 
   function stillOpen() {
     return mounted.current && useDocumentStore.getState().session === session;
@@ -228,7 +244,6 @@ export function DocumentHistory({
         pageRef.current?.preparing ? HISTORY_PREPARING_POLL_MS : HISTORY_POLL_MS);
     }
 
-    timeline.current?.querySelector<HTMLElement>("[aria-current=true]")?.focus({ preventScroll: true });
     void refresh();
     return () => {
       stopped = true;
@@ -345,7 +360,8 @@ export function DocumentHistory({
     setExpired(false);
     setNotice("");
     setConfirmation(null);
-    useDocumentStore.getState().setHistoricalPreview(Boolean(entry));
+    if (onPreviewChange) onPreviewChange(Boolean(entry));
+    else useDocumentStore.getState().setHistoricalPreview(Boolean(entry));
     if (showSurface && entry) enterPreview();
     else if (showSurface) onSurfaceVisible(true);
     if (!entry) return;
@@ -380,6 +396,7 @@ export function DocumentHistory({
       const activeCardId = useInteractionStore.getState().activeCardId;
       setFocus((previous) => ({
         cardId: treeChange?.cardId ?? (snapshot.cards.some(({ id }) => id === activeCardId) ? activeCardId! : undefined),
+        noteId: treeChange?.noteId,
         cardRange: treeChange?.addedRanges?.[0] ?? treeChange?.cardRange,
         passage: manuscriptChange?.addedRanges?.[0] ?? manuscriptChange?.passage,
         request: previous.request + 1,
@@ -448,7 +465,7 @@ export function DocumentHistory({
 
   useEffect(() => {
     function keyDown(event: KeyboardEvent) {
-      if (shortcutsSuspended || event.isComposing || event.defaultPrevented) return;
+      if (!visible || shortcutsSuspended || event.isComposing || event.defaultPrevented) return;
       if (event.key === "Escape" && !event.altKey && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -537,27 +554,14 @@ export function DocumentHistory({
   }
 
   return <>
-    <aside className="fc-history-timeline" data-pane={pane} aria-label="Document history" ref={timeline}
-      hidden={narrow && surfaceVisible} inert={Boolean(confirmation)} onKeyDown={browseTimeline}
+    <TimelinePanel title="History" onClose={onClose} data-pane={pane} aria-label="Document history" ref={timeline}
+      hidden={!visible || (narrow && surfaceVisible)} inert={Boolean(confirmation)} onKeyDown={browseTimeline}
       onFocusCapture={() => {
         if (!surfaceVisible) return;
         setNavigationRequest(undefined);
         onSurfaceVisible(false);
       }}>
-      <div className="fc-history-toolbar">
-        <h2>History</h2>
-        <button type="button" className="fc-history-close" aria-label="Close History" title="Close History"
-          onClick={() => onClose()}>×</button>
-      </div>
-      <div className="fc-history-entries" onFocusCapture={(event) => {
-        const list = event.currentTarget;
-        const row = event.target.getBoundingClientRect();
-        const top = list.getBoundingClientRect().top + list.clientTop;
-        const bottom = top + list.clientHeight;
-        if (row.top < top || row.height > list.clientHeight) list.scrollTop += row.top - top;
-        else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
-      }}>
-        <button type="button" className="fc-history-row" data-history-entry aria-current={!selected}
+        <button type="button" className="fc-history-row fc-history-row-current" data-history-entry aria-current={!selected}
           onClick={() => void choose(null, true)}>
           <span>Current</span>
           {head && head === page?.headId && page.previousVisible[head] &&
@@ -589,11 +593,10 @@ export function DocumentHistory({
         )}
         {listError && <p role="alert">{listError}</p>}
         {!selected && notice && <p role="alert">{notice}</p>}
-      </div>
-    </aside>
+    </TimelinePanel>
     {selected && (
       <section className="fc-history-preview" ref={previewRegion} tabIndex={-1} aria-label="Historical preview"
-        hidden={narrow && !surfaceVisible} inert={Boolean(confirmation)}
+        hidden={!visible || (narrow && !surfaceVisible)} inert={Boolean(confirmation)}
         onKeyDownCapture={handlePreviewKey} onFocusCapture={markPreviewFocused} onPointerDownCapture={markPreviewFocused}
         onDragOver={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()}>
         {narrow && <div className="fc-history-current-bar"><button type="button" onClick={back}>Back</button></div>}
@@ -602,13 +605,13 @@ export function DocumentHistory({
         {unavailable && <p role="alert">This snapshot is unavailable.</p>}
         {!preview && !unavailable && <p role="status" className="fc-history-muted">Loading snapshot…</p>}
         {preview && <div className="fc-history-live-surface">
-          <DocumentWorkspace key={selected.id} document={document} historyPreview={{
+          <DocumentWorkspace key={selected.id} document={document} suspendKeyboard={!visible} historyPreview={{
             snapshot: preview, pane, focus, changes: previewChanges, onPane, onCard: setPreviewCard, initialViewMode: treeViewMode, navigationRequest,
           }} />
         </div>}
       </section>
     )}
-    {selected && confirmation && (
+    {visible && selected && confirmation && (
       <OverlayShell onBackdropMouseDown={cancelConfirmation}>
         <div ref={confirmDialog} className="fc-history-confirm" role="alertdialog" aria-modal="true"
           aria-labelledby="fc-restore-heading" aria-describedby="fc-restore-description">

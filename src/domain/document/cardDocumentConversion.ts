@@ -1,4 +1,5 @@
 import { removeCutSubtree } from "./clipboard";
+import { mapCardLinks } from "./cardLinks";
 import { cardContent, contentText } from "./content";
 import { normalizeDocumentSnapshot } from "./serialization";
 import type { CardRecord, DocumentSnapshot } from "./types";
@@ -49,6 +50,10 @@ export function createDocumentFromCardSubtree(
     contents: sourceSnapshot.contents
       .filter((content) => subtreeIds.has(content.cardId))
       .map((content) => ({ ...content })),
+    notes: sourceSnapshot.notes?.filter((note) => subtreeIds.has(note.ownerId)).map((note) => ({
+      ...note,
+      contentJson: mapCardLinks(note.contentJson, (id) => subtreeIds.has(id) ? id : null),
+    })),
     revisions: [],
     summary,
   });

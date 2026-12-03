@@ -58,7 +58,7 @@ const emptyHistory = () => ({
 function sameContent(left: DocumentSnapshot, right: DocumentSnapshot) {
   return left === right || (
     left.cards === right.cards && left.contents === right.contents && left.summary === right.summary
-      ? left.manuscript === right.manuscript
+      ? left.manuscript === right.manuscript && left.notes === right.notes
       : serializeComparableDocumentSnapshot(left) === serializeComparableDocumentSnapshot(right)
   );
 }
@@ -70,7 +70,7 @@ function record(state: DocumentState, current: DocumentSnapshot, next: DocumentS
     [`${mode}Future`]: [],
     chronologicalPast: [...state.chronologicalPast, current],
     chronologicalFuture: [],
-    sharedHistory: state.sharedHistory || Boolean(current.manuscript || next.manuscript),
+    sharedHistory: state.sharedHistory || Boolean(current.manuscript || next.manuscript || current.notes?.length || next.notes?.length),
   };
 }
 
@@ -191,7 +191,7 @@ export const useDocumentStore = create<DocumentState>((set) => {
         lastSavedAtMs: latestSavedAt(snapshot),
         revisionConflict: false,
         saveState: "idle",
-        sharedHistory: Boolean(snapshot.manuscript),
+        sharedHistory: Boolean(snapshot.manuscript || snapshot.notes?.length),
         snapshot: normalizeDocumentSnapshot(snapshot),
         session: state.session + 1,
       })),

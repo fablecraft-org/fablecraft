@@ -3,6 +3,7 @@ import { contentJsonForPlainText, contentText } from "./content";
 export interface SplitCardContent {
   after: string;
   before: string;
+  divide?: { from: number; to: number; afterOffset: number };
 }
 
 function clamp(value: number, min: number, max: number) {

@@ -4,6 +4,7 @@ import type { DocumentSnapshot } from "./types";
 
 export interface SearchResult {
   cardId: string;
+  noteId?: string;
   cardLabel: string;
   excerpt: string;
   matchIndex: number;
@@ -21,9 +22,11 @@ export function searchDocument(
 
   const cardNumbers = buildCardNumberMap(snapshot);
 
-  return snapshot.cards
-    .map((card) => {
-      const contentJson = cardContent(snapshot, card.id);
+  const entries = [
+    ...snapshot.cards.map((card) => ({ cardId: card.id, contentJson: cardContent(snapshot, card.id) })),
+    ...(snapshot.notes ?? []).map((note) => ({ cardId: note.ownerId, noteId: note.id, contentJson: note.contentJson })),
+  ];
+  return entries.map(({ cardId, contentJson, ...note }): SearchResult | null => {
       const plainText = contentText(contentJson);
       const matchIndex = plainText.toLocaleLowerCase().indexOf(normalizedQuery);
 
@@ -32,8 +35,9 @@ export function searchDocument(
       }
 
       return {
-        cardId: card.id,
-        cardLabel: cardNumbers[card.id] ?? card.id.toUpperCase(),
+        cardId,
+        ...note,
+        cardLabel: cardNumbers[cardId] ?? cardId.toUpperCase(),
         excerpt: contentPreview(contentJson, 120),
         matchIndex,
       };

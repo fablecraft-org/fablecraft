@@ -1,3 +1,4 @@
+import { cardNoteCommands, isNotesToggleShortcut } from "../components/cardNoteCommands";
 import { manuscriptCommands } from "../components/manuscriptCommands";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -125,6 +126,9 @@ export function App() {
   const [historyPaneRequest, setHistoryPaneRequest] = useState<(HistoryEditTarget & { session: number; startEditing?: boolean; keepEditing?: boolean }) | null>(null);
   const [historyNarrow, setHistoryNarrow] = useState(() => window.innerWidth < historyLayoutTokens.narrowWidth);
   const historyOpening = useRef(false);
+  const [notesInFront, setNotesInFront] = useState(false);
+  const notesInFrontRef = useRef(false);
+  const historyPreviewSelected = useRef(false);
   const historicalPreview = useDocumentStore((state) => state.historicalPreview);
   const documentSession = useDocumentStore((state) => state.session);
   const nativeMenuActionHandlerRef = useRef<(action: NativeMenuAction) => void>(() => {});
@@ -158,7 +162,8 @@ export function App() {
   const historyHeadId = activeSnapshot?.revisions[0]?.id;
   const openHistory = history?.session === documentSession && history.path === activeDocument?.path
     ? history : null;
-  const historyTimelineOnly = Boolean(openHistory && historyNarrow && !openHistory.surfaceVisible);
+  const visibleHistory = notesInFront ? null : openHistory;
+  const historyTimelineOnly = Boolean(visibleHistory && historyNarrow && !visibleHistory.surfaceVisible);
   const historyBlocksLive = historicalPreview || historyTimelineOnly;
   const historyShortcutsSuspended = Boolean(isSettingsOpen || helpSheetMode || feedbackDialogMode ||
     isRecentDocumentsOpen || appUpdateDialogStatus || mode === "command" || mode === "search");
@@ -172,17 +177,39 @@ export function App() {
   useEffect(() => {
     if (history && !openHistory) {
       setHistory(null);
+      historyPreviewSelected.current = false;
       setHistoryPaneRequest(null);
       useDocumentStore.getState().setHistoricalPreview(false);
     }
   }, [history, openHistory]);
 
+  function changeNotesVisibility(open: boolean) {
+    // The History edit subscription also runs synchronously when Notes starts a draft.
+    notesInFrontRef.current = open;
+    setNotesInFront(open);
+    if (openHistory) {
+      const state = useDocumentStore.getState();
+      const preview = !open && historyPreviewSelected.current;
+      if (state.historicalPreview !== preview) state.setHistoricalPreview(preview);
+    }
+  }
+
+  function changeHistoryPreview(selected: boolean) {
+    historyPreviewSelected.current = selected;
+    if (!notesInFrontRef.current) useDocumentStore.getState().setHistoricalPreview(selected);
+  }
+
   async function toggleHistory() {
     if (!activeDocument || !activeSnapshot || historyOpening.current ||
+      useDocumentStore.getState().restoringHistory ||
       useInteractionStore.getState().workspaceDialog ||
       document.querySelector("[data-editor-composing=true]")) return;
-    if (openHistory) {
+    if (visibleHistory) {
       closeHistory();
+      return;
+    }
+    if (openHistory) {
+      changeNotesVisibility(false);
       return;
     }
     const pane = useInteractionStore.getState().workspacePane;
@@ -194,6 +221,7 @@ export function App() {
       await forceSaveCurrentDocument();
       const state = useDocumentStore.getState();
       if (state.session !== session || state.snapshot?.summary.path !== path) return;
+      changeNotesVisibility(false);
       setHistoryPaneRequest(null);
       setHistory({ session, path, pane, livePane: pane, surfaceVisible: false });
     } catch (error) {
@@ -208,20 +236,21 @@ export function App() {
 
   function changeHistoryPane(pane: WorkspacePane) {
     setHistory((current) => current ? { ...current, pane } : current);
-    if (openHistory?.surfaceVisible && !useDocumentStore.getState().historicalPreview) {
+    if (visibleHistory?.surfaceVisible && !useDocumentStore.getState().historicalPreview) {
       setHistoryPaneRequest({ pane, session: documentSession });
     }
   }
 
   function showHistorySurface(visible: boolean) {
     setHistory((current) => current ? { ...current, surfaceVisible: visible } : current);
-    if (visible && openHistory && !useDocumentStore.getState().historicalPreview) {
-      setHistoryPaneRequest({ pane: openHistory.pane, session: documentSession });
+    if (visible && visibleHistory && !useDocumentStore.getState().historicalPreview) {
+      setHistoryPaneRequest({ pane: visibleHistory.pane, session: documentSession });
     }
   }
 
   function closeHistory(editTarget?: HistoryEditTarget) {
     if (!openHistory || (useDocumentStore.getState().restoringHistory && !editTarget)) return;
+    historyPreviewSelected.current = false;
     useDocumentStore.getState().setHistoricalPreview(false);
     setHistoryPaneRequest(editTarget
       ? { ...editTarget, session: documentSession, startEditing: true }
@@ -260,7 +289,7 @@ export function App() {
     const history = openHistory;
     function closeForEditing() {
       const state = useDocumentStore.getState();
-      if (state.session !== history.session || state.historicalPreview || state.restoringHistory) return;
+      if (notesInFrontRef.current || state.session !== history.session || state.historicalPreview || state.restoringHistory) return;
       setHistoryPaneRequest(history.pane === history.livePane ? null
         : { pane: history.pane, session: history.session, keepEditing: true });
       setHistory(null);
@@ -273,6 +302,13 @@ export function App() {
     });
     return () => { unsubscribeMode(); unsubscribeDocument(); };
   }, [openHistory]);
+
+  function toggleNotes() {
+    const state = useDocumentStore.getState();
+    if (!activeSnapshot || historyOpening.current || state.restoringHistory ||
+      useInteractionStore.getState().workspaceDialog || document.querySelector("[data-editor-composing=true]")) return;
+    dispatchNativeMenuAction("note-toggle");
+  }
 
   const selectedCard =
     activeSnapshot?.cards.find((card) => card.id === activeCardId) ?? null;
@@ -599,6 +635,15 @@ export function App() {
         if (!event.repeat) void toggleHistory();
         return;
       }
+      if (!isTauri() && screen === "workspace" && !historyShortcutsSuspended &&
+        !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+        isNotesToggleShortcut(event, isMacOs()) &&
+        !(event.target instanceof Element && event.target.closest("input, select, textarea"))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) toggleNotes();
+        return;
+      }
       if (historyBlocksLive || (event.target instanceof Element && event.target.closest(".fc-history-timeline"))) return;
       if (screen !== "workspace" || event.defaultPrevented || event.isComposing ||
         event.keyCode === 229 || useInteractionStore.getState().workspaceDialog ||
@@ -638,6 +683,7 @@ export function App() {
     historyBlocksLive,
     historyShortcutsSuspended,
     toggleHistory,
+    toggleNotes,
     feedbackDialogMode,
     appUpdateDialogStatus,
     helpSheetMode,
@@ -966,6 +1012,10 @@ export function App() {
   }
 
   function handleNativeMenuAction(action: NativeMenuAction) {
+    if (action === "note-toggle") {
+      if (!historyShortcutsSuspended) toggleNotes();
+      return;
+    }
     if (action === "show-history") {
       if (!useDocumentStore.getState().restoringHistory &&
         (!historyShortcutsSuspended || mode === "command" || mode === "search")) {
@@ -976,12 +1026,12 @@ export function App() {
     }
     if (historyBlocksLive || useDocumentStore.getState().historicalPreview ||
       useInteractionStore.getState().workspaceDialog) return;
-    if (openHistory && (action === "layout-tree" || action === "layout-manuscript" ||
+    if (visibleHistory && (action === "layout-tree" || action === "layout-manuscript" ||
       action === "pane-left" || action === "pane-right")) {
       changeHistoryPane(action === "layout-tree" || action === "pane-left" ? "tree" : "manuscript");
       return;
     }
-    if (openHistory && action === "layout-both") return;
+    if (visibleHistory && action === "layout-both") return;
     dispatchNativeMenuAction(action);
 
     if (action === "reload-window") {
@@ -1162,14 +1212,24 @@ export function App() {
       treeActive: workspacePane === "tree",
       splitFits: workspaceSplitFits,
       dialog: nativeWorkspaceDialog,
-      link: manuscriptLinkEligible,
     }).catch(console.error);
-  }, [documentOpen, hasManuscript, workspacePane, workspaceSplitFits, nativeWorkspaceDialog, manuscriptLinkEligible]);
+  }, [documentOpen, hasManuscript, workspacePane, workspaceSplitFits, nativeWorkspaceDialog]);
+  const paletteNoteCommands = cardNoteCommands.filter(({ id }) => id !== "note-edit" && id !== "note-delete");
   const commandItems: CommandPaletteItem[] = [
+    ...(documentOpen ? paletteNoteCommands.map(({ id, label }) => ({
+      id, label, keywords: ["card", "notes"],
+      run: () => {
+        restoreOverlayMode();
+        requestAnimationFrame(() => {
+          if (id === "note-toggle") nativeMenuActionHandlerRef.current(id);
+          else dispatchNativeMenuAction(id);
+        });
+      },
+    })) : []),
     ...(documentOpen ? [{
       id: "show-history",
       keywords: ["snapshots", "revisions", "restore"],
-      label: openHistory ? "Close History" : "Show History",
+      label: visibleHistory ? "Close History" : "Show History",
       run: () => {
         setMode(overlayReturnMode);
         void toggleHistory();
@@ -1382,15 +1442,17 @@ export function App() {
         )}
 
         {screen === "workspace" && activeDocument && (
-          <div className="fc-history-workspace" data-history={Boolean(openHistory)}
+          <div className="fc-history-workspace" data-history={Boolean(visibleHistory)}
             data-narrow={historyNarrow} style={{
               "--fc-history-width": `${historyLayoutTokens.timelineWidth}px`,
+              "--fc-history-current-min-height": `${historyLayoutTokens.currentMinHeight}px`,
+              "--fc-history-timeline-inline-padding": `${historyLayoutTokens.timelineInlinePadding}px`,
               "--fc-history-gap": `${historyLayoutTokens.gap}px`,
               "--fc-history-padding": `${historyLayoutTokens.padding}px`,
             } as CSSProperties}>
-            <div className="fc-history-live" hidden={Boolean(openHistory && historyBlocksLive)}
+            <div className="fc-history-live" hidden={Boolean(visibleHistory && historyBlocksLive)}
               inert={historyBlocksLive}>
-              {openHistory && historyNarrow && openHistory.surfaceVisible && (
+              {visibleHistory && historyNarrow && visibleHistory.surfaceVisible && (
                 <div className="fc-history-current-bar">
                   <button type="button" onClick={() => {
                     showHistorySurface(false);
@@ -1406,8 +1468,9 @@ export function App() {
                   onDocumentDeleted={handleWorkspaceDocumentDeleted}
                   onDocumentRenamed={handleWorkspaceDocumentRenamed}
                   onOpenDocumentPath={handleOpenDocumentPath}
-                  historyOpen={Boolean(openHistory)}
-                  historyPane={openHistory?.pane}
+                  historyOpen={Boolean(visibleHistory)}
+                  historyPane={visibleHistory?.pane}
+                  onNotesVisibilityChange={changeNotesVisibility}
                   onTreeViewMode={setTreeViewMode}
                   historyPaneRequest={historyPaneRequest?.session === documentSession ? historyPaneRequest : null}
                   suspendKeyboard={historyBlocksLive || Boolean(isSettingsOpen || helpSheetMode ||
@@ -1419,9 +1482,9 @@ export function App() {
               <DocumentHistory key={openHistory.session} document={activeDocument} current={activeSnapshot}
                 session={openHistory.session} pane={openHistory.pane} treeViewMode={treeViewMode}
                 firstPage={firstHistoryPage}
-                narrow={historyNarrow} surfaceVisible={openHistory.surfaceVisible}
+                narrow={historyNarrow} surfaceVisible={openHistory.surfaceVisible} visible={Boolean(visibleHistory)}
                 shortcutsSuspended={historyShortcutsSuspended}
-                onPane={changeHistoryPane} onSurfaceVisible={showHistorySurface}
+                onPane={changeHistoryPane} onSurfaceVisible={showHistorySurface} onPreviewChange={changeHistoryPreview}
                 onClose={() => closeHistory()} onRestore={closeHistory} />
             )}
           </div>
@@ -1446,9 +1509,11 @@ export function App() {
       {screen === "workspace" && mode === "search" && activeSnapshot && (
         <SearchOverlay
           onClose={restoreOverlayMode}
-          onJump={(cardId) => {
+          onJump={(cardId, noteId) => {
             setActiveCardId(cardId);
             setMode("navigation");
+            if (noteId) requestAnimationFrame(() =>
+              window.dispatchEvent(new CustomEvent("fablecraft:reveal-note", { detail: noteId })));
           }}
           snapshot={activeSnapshot}
         />
