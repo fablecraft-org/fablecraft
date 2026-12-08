@@ -7,6 +7,9 @@ const integrationStatusSchema = z.object({
   binaryPath: z.string().nullable().optional(),
   configPath: z.string().min(1),
   enabled: z.boolean(),
+  needsRepair: z.boolean(),
+  repaired: z.boolean(),
+  error: z.string().nullable(),
 });
 
 const localIntegrationStatusesSchema = z.object({

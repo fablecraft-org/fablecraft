@@ -1,6 +1,9 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use toml_edit::DocumentMut;
 
 use serde::Serialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -14,6 +17,9 @@ pub struct LocalIntegrationStatus {
     pub binary_path: Option<String>,
     pub config_path: String,
     pub enabled: bool,
+    pub needs_repair: bool,
+    pub repaired: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,104 +29,154 @@ pub struct LocalIntegrationStatuses {
     pub codex: LocalIntegrationStatus,
 }
 
+#[derive(Clone, Copy)]
+enum Client {
+    Claude,
+    Codex,
+}
+
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
 #[tauri::command]
 pub fn load_local_integration_statuses() -> Result<LocalIntegrationStatuses, AppErrorPayload> {
-    integration_statuses().map_err(AppErrorPayload::from)
+    let binary = resolve_existing_mcp_binary_path();
+    let inspect = |client, config: PathBuf| {
+        reconcile_config(client, &config, binary.as_deref(), false).unwrap_or_else(|error| {
+            LocalIntegrationStatus {
+                enabled: false,
+                needs_repair: true,
+                repaired: false,
+                error: Some(error.to_string()),
+                config_path: config.display().to_string(),
+                binary_exists: binary.is_some(),
+                binary_path: binary.as_ref().map(|p| p.display().to_string()),
+            }
+        })
+    };
+    Ok(LocalIntegrationStatuses {
+        claude_desktop: inspect(Client::Claude, claude_desktop_config_path()?),
+        codex: inspect(Client::Codex, codex_config_path()?),
+    })
 }
 
 #[tauri::command]
 pub fn enable_claude_desktop_integration() -> Result<LocalIntegrationStatus, AppErrorPayload> {
-    let binary_path = resolve_mcp_binary_path()?;
-    let config_path = claude_desktop_config_path()?;
-    let existing_contents = read_optional_text_file(&config_path)?;
-    let next_contents = update_claude_config_contents(existing_contents.as_deref(), &binary_path)?;
-
-    write_text_file(&config_path, &next_contents)?;
-
-    integration_statuses()
-        .map(|statuses| statuses.claude_desktop)
-        .map_err(AppErrorPayload::from)
+    Ok(client_status(
+        Client::Claude,
+        resolve_existing_mcp_binary_path().as_deref(),
+        true,
+    )?)
 }
 
 #[tauri::command]
 pub fn enable_codex_integration() -> Result<LocalIntegrationStatus, AppErrorPayload> {
-    let binary_path = resolve_mcp_binary_path()?;
-    let config_path = codex_config_path()?;
-    let existing_contents = read_optional_text_file(&config_path)?;
-    let next_contents = update_codex_config_contents(existing_contents.as_deref(), &binary_path)?;
-
-    write_text_file(&config_path, &next_contents)?;
-
-    integration_statuses()
-        .map(|statuses| statuses.codex)
-        .map_err(AppErrorPayload::from)
+    Ok(client_status(
+        Client::Codex,
+        resolve_existing_mcp_binary_path().as_deref(),
+        true,
+    )?)
 }
 
-fn integration_statuses() -> AppResult<LocalIntegrationStatuses> {
-    let claude_config_path = claude_desktop_config_path()?;
-    let codex_config_path = codex_config_path()?;
-    let resolved_binary_path = resolve_existing_mcp_binary_path();
+fn client_status(
+    client: Client,
+    binary: Option<&Path>,
+    enable: bool,
+) -> AppResult<LocalIntegrationStatus> {
+    let config = match client {
+        Client::Claude => claude_desktop_config_path()?,
+        Client::Codex => codex_config_path()?,
+    };
+    reconcile_config(client, &config, binary, enable)
+}
 
-    let claude_contents = read_optional_text_file(&claude_config_path)?;
-    let codex_contents = read_optional_text_file(&codex_config_path)?;
-
-    Ok(LocalIntegrationStatuses {
-        claude_desktop: LocalIntegrationStatus {
-            binary_exists: resolved_binary_path.is_some(),
-            binary_path: resolved_binary_path
-                .as_ref()
-                .map(|path| path.display().to_string()),
-            config_path: claude_config_path.display().to_string(),
-            enabled: claude_entry_present(claude_contents.as_deref())?,
-        },
-        codex: LocalIntegrationStatus {
-            binary_exists: resolved_binary_path.is_some(),
-            binary_path: resolved_binary_path.map(|path| path.display().to_string()),
-            config_path: codex_config_path.display().to_string(),
-            enabled: codex_entry_present(codex_contents.as_deref())?,
-        },
+fn reconcile_config(
+    client: Client,
+    config: &Path,
+    binary: Option<&Path>,
+    enable: bool,
+) -> AppResult<LocalIntegrationStatus> {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let contents = read_optional_text_file(config)?;
+    let raw = contents.as_deref().unwrap_or_default();
+    let (command, disabled) = match client {
+        Client::Claude if !raw.trim().is_empty() => (
+            parse_claude_config(raw)?
+                .pointer("/mcpServers/fablecraft/command")
+                .and_then(JsonValue::as_str)
+                .map(PathBuf::from),
+            false,
+        ),
+        Client::Claude => (None, false),
+        Client::Codex => {
+            let doc = parse_codex_config(raw)?;
+            let server = doc.get("mcp_servers").and_then(|v| v.get("fablecraft"));
+            (
+                server
+                    .and_then(|v| v.get("command"))
+                    .and_then(|v| v.as_str())
+                    .map(PathBuf::from),
+                server
+                    .and_then(|v| v.get("enabled"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false),
+            )
+        }
+    };
+    let mut matched = !disabled && binary.is_some() && binary == command.as_deref();
+    let mut repaired = false;
+    let legacy = command.as_ref().is_some_and(|p| {
+        ["release", "debug"].iter().any(|profile| {
+            p.ends_with(
+                Path::new("src-tauri/target")
+                    .join(profile)
+                    .join(mcp_binary_name()),
+            )
+        })
+    });
+    let bundled = binary.and_then(Path::parent).is_some_and(is_bundle_macos);
+    if !matched && (enable || (bundled && legacy && !disabled)) {
+        let path = binary.ok_or_else(|| AppError::not_found("mcp_binary_missing",
+            "The Fablecraft connector is missing. Reinstall Fablecraft or rebuild the development connector."))?;
+        let updated = match client {
+            Client::Claude => update_claude_config_contents(contents.as_deref(), path)?,
+            Client::Codex => update_codex_config_contents(contents.as_deref(), path)?,
+        };
+        write_text_file(config, &updated, contents.as_deref())?;
+        matched = true;
+        repaired = command.is_some();
+    }
+    Ok(LocalIntegrationStatus {
+        binary_exists: binary.is_some(),
+        binary_path: binary.map(|p| p.display().to_string()),
+        config_path: config.display().to_string(),
+        enabled: matched,
+        needs_repair: !disabled && command.is_some() && !matched,
+        repaired,
+        error: None,
     })
 }
 
-fn resolve_mcp_binary_path() -> AppResult<PathBuf> {
-    resolve_existing_mcp_binary_path().ok_or_else(|| {
-        AppError::not_found(
-            "mcp_binary_missing",
-            "Fablecraft could not find the local MCP binary. Build it first or install a bundle that includes it.",
-        )
-    })
+fn is_bundle_macos(directory: &Path) -> bool {
+    directory.ends_with("Contents/MacOS")
+        && directory
+            .ancestors()
+            .nth(2)
+            .and_then(Path::extension)
+            .is_some_and(|extension| extension == "app")
 }
 
 fn resolve_existing_mcp_binary_path() -> Option<PathBuf> {
-    mcp_binary_candidates()
-        .into_iter()
-        .find(|path| path.exists())
-}
-
-fn mcp_binary_candidates() -> Vec<PathBuf> {
-    let binary_name = mcp_binary_name();
-    let mut candidates = Vec::new();
-
-    if let Ok(current_exe) = env::current_exe() {
-        if let Some(parent) = current_exe.parent() {
-            for ancestor in parent.ancestors().take(4) {
-                candidates.extend(binary_candidates_from_directory(ancestor, binary_name));
-            }
-
-            if let Some(grandparent) = parent.parent() {
-                candidates.push(grandparent.join("Resources").join(binary_name));
-                candidates.push(grandparent.join("MacOS").join(binary_name));
-            }
-        }
+    let exe = env::current_exe().ok()?;
+    let directory = exe.parent()?;
+    if is_bundle_macos(directory) {
+        let binary = directory.join(mcp_binary_name());
+        return binary.is_file().then_some(binary);
     }
-
-    if let Ok(current_dir) = env::current_dir() {
-        for ancestor in current_dir.ancestors().take(4) {
-            candidates.extend(binary_candidates_from_directory(ancestor, binary_name));
-        }
-    }
-
-    dedupe_paths(candidates)
+    directory
+        .ancestors()
+        .take(4)
+        .flat_map(|p| binary_candidates_from_directory(p, mcp_binary_name()))
+        .find(|p| p.is_file())
 }
 
 fn binary_candidates_from_directory(directory: &Path, binary_name: &str) -> Vec<PathBuf> {
@@ -141,20 +197,6 @@ fn binary_candidates_from_directory(directory: &Path, binary_name: &str) -> Vec<
             .join("debug")
             .join(binary_name),
     ]
-}
-
-fn dedupe_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut unique = Vec::new();
-
-    for path in paths {
-        if unique.iter().any(|existing| existing == &path) {
-            continue;
-        }
-
-        unique.push(path);
-    }
-
-    unique
 }
 
 #[cfg(target_os = "windows")]
@@ -196,40 +238,29 @@ fn read_optional_text_file(path: &Path) -> AppResult<Option<String>> {
     }
 }
 
-fn write_text_file(path: &Path, contents: &str) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+fn write_text_file(path: &Path, contents: &str, previous: Option<&str>) -> AppResult<()> {
+    // Follow an existing config symlink so replacing the file preserves the link.
+    let target = if path.exists() {
+        path.canonicalize()?
+    } else {
+        path.to_owned()
+    };
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(metadata) = fs::metadata(&target) {
+        temp.as_file().set_permissions(metadata.permissions())?;
     }
-
-    fs::write(path, contents)?;
+    temp.write_all(contents.as_bytes())?;
+    temp.as_file().sync_all()?;
+    if read_optional_text_file(path)?.as_deref() != previous {
+        return Err(AppError::conflict(
+            "integration_config_changed",
+            "The client configuration changed. Retry the connection.",
+        ));
+    }
+    temp.persist(&target).map_err(|e| e.error)?;
     Ok(())
-}
-
-fn claude_entry_present(contents: Option<&str>) -> AppResult<bool> {
-    let Some(contents) = contents else {
-        return Ok(false);
-    };
-
-    let parsed = parse_claude_config(contents)?;
-    Ok(parsed
-        .get("mcpServers")
-        .and_then(JsonValue::as_object)
-        .and_then(|servers| servers.get("fablecraft"))
-        .and_then(JsonValue::as_object)
-        .and_then(|server| server.get("command"))
-        .and_then(JsonValue::as_str)
-        .map(|command| command.contains("fablecraft-mcp"))
-        .unwrap_or(false))
-}
-
-fn codex_entry_present(contents: Option<&str>) -> AppResult<bool> {
-    let Some(contents) = contents else {
-        return Ok(false);
-    };
-
-    Ok(extract_toml_section(contents, "[mcp_servers.fablecraft]")
-        .map(|section| section.contains("fablecraft-mcp"))
-        .unwrap_or(false))
 }
 
 fn update_claude_config_contents(contents: Option<&str>, binary_path: &Path) -> AppResult<String> {
@@ -256,14 +287,17 @@ fn update_claude_config_contents(contents: Option<&str>, binary_path: &Path) -> 
             )
         })?;
 
-    mcp_servers.insert(
-        "fablecraft".to_string(),
-        serde_json::json!({
-            "command": binary_path.display().to_string(),
-            "args": [],
-            "env": {},
-        }),
-    );
+    let server = mcp_servers
+        .entry("fablecraft")
+        .or_insert_with(|| serde_json::json!({"args": [], "env": {}}))
+        .as_object_mut()
+        .ok_or_else(|| {
+            AppError::invalid_input(
+                "claude_config_invalid",
+                "Fablecraft server settings must be an object.",
+            )
+        })?;
+    server.insert("command".into(), binary_path.display().to_string().into());
 
     serde_json::to_string_pretty(&parsed).map_err(|error| {
         AppError::storage(
@@ -275,16 +309,35 @@ fn update_claude_config_contents(contents: Option<&str>, binary_path: &Path) -> 
 }
 
 fn update_codex_config_contents(contents: Option<&str>, binary_path: &Path) -> AppResult<String> {
-    let section = format!(
-        "[mcp_servers.fablecraft]\ncommand = \"{}\"\nargs = []\n",
-        escape_toml_string(&binary_path.display().to_string())
+    let mut doc = parse_codex_config(contents.unwrap_or_default())?;
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for key in ["mcp_servers", "fablecraft"] {
+        let entry = table
+            .entry(key)
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        table = entry.as_table_like_mut().ok_or_else(|| {
+            AppError::invalid_input(
+                "codex_config_invalid",
+                "Codex MCP server settings must be tables.",
+            )
+        })?;
+    }
+    if table.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+        table.insert("enabled", toml_edit::value(true));
+    }
+    table.insert(
+        "command",
+        toml_edit::value(binary_path.display().to_string()),
     );
+    Ok(doc.to_string())
+}
 
-    Ok(match contents {
-        Some(contents) if !contents.trim().is_empty() => {
-            replace_or_append_toml_section(contents, "[mcp_servers.fablecraft]", &section)
-        }
-        _ => section,
+fn parse_codex_config(contents: &str) -> AppResult<DocumentMut> {
+    contents.parse().map_err(|error| {
+        AppError::invalid_input(
+            "codex_config_parse_failed",
+            format!("Codex config could not be parsed: {error}"),
+        )
     })
 }
 
@@ -297,92 +350,9 @@ fn parse_claude_config(contents: &str) -> AppResult<JsonValue> {
     })
 }
 
-fn extract_toml_section(contents: &str, header: &str) -> Option<String> {
-    let mut lines = contents.lines().peekable();
-    let mut collected: Vec<String> = Vec::new();
-    let mut in_section = false;
-
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-
-        if !in_section {
-            if trimmed == header {
-                in_section = true;
-                collected.push(line.to_string());
-            }
-
-            continue;
-        }
-
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            break;
-        }
-
-        collected.push(line.to_string());
-    }
-
-    if collected.is_empty() {
-        None
-    } else {
-        Some(collected.join("\n"))
-    }
-}
-
-fn replace_or_append_toml_section(contents: &str, header: &str, replacement: &str) -> String {
-    let mut lines = contents.lines().peekable();
-    let mut output: Vec<String> = Vec::new();
-    let mut replaced = false;
-
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-
-        if !replaced && trimmed == header {
-            replaced = true;
-            output.push(replacement.trim_end().to_string());
-
-            while let Some(next_line) = lines.peek() {
-                let next_trimmed = next_line.trim();
-
-                if next_trimmed.starts_with('[') && next_trimmed.ends_with(']') {
-                    break;
-                }
-
-                lines.next();
-            }
-
-            continue;
-        }
-
-        output.push(line.to_string());
-    }
-
-    if !replaced {
-        if !output.is_empty() && !output.last().is_some_and(|line| line.trim().is_empty()) {
-            output.push(String::new());
-        }
-
-        output.push(replacement.trim_end().to_string());
-    }
-
-    let mut normalized = output.join("\n");
-
-    if !normalized.ends_with('\n') {
-        normalized.push('\n');
-    }
-
-    normalized
-}
-
-fn escape_toml_string(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        binary_candidates_from_directory, claude_entry_present, codex_entry_present,
-        update_claude_config_contents, update_codex_config_contents,
-    };
+    use super::*;
     use std::path::Path;
 
     #[test]
@@ -402,10 +372,6 @@ mod tests {
         assert!(updated.contains("\"preferences\""));
         assert!(updated.contains("\"mcpServers\""));
         assert!(updated.contains("\"fablecraft\""));
-        assert!(
-            claude_entry_present(Some(&updated)).expect("status should parse"),
-            "Claude config should report Fablecraft as enabled"
-        );
     }
 
     #[test]
@@ -425,9 +391,76 @@ url = "https://mcp.linear.app/mcp"
         assert!(updated.contains("[mcp_servers.fablecraft]"));
         assert!(updated
             .contains("command = \"/Applications/Fablecraft.app/Contents/MacOS/fablecraft-mcp\""));
+    }
+
+    #[test]
+    fn migrates_checkout_paths_once_and_preserves_client_options() {
+        let bundle = Path::new("/Applications/Fablecraft.app/Contents/MacOS/fablecraft-mcp");
+        let legacy = "/dev/fablecraft/src-tauri/target/release/fablecraft-mcp";
+        for (client, initial) in [
+            (Client::Claude, format!(r#"{{"mcpServers":{{"fablecraft":{{"command":"{legacy}","env":{{"KEEP":"yes"}}}}}}}}"#)),
+            (Client::Codex, format!("[mcp_servers.fablecraft]\ncommand = '{legacy}'\n[mcp_servers.fablecraft.env]\nKEEP = 'yes'\n")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            fs::write(&config, &initial).unwrap();
+            let status = reconcile_config(client, &config, Some(bundle), false).unwrap();
+            assert!(status.repaired && status.enabled);
+            let updated = fs::read_to_string(&config).unwrap();
+            assert!(updated.contains("KEEP") && updated.contains(bundle.to_str().unwrap()));
+            assert!(!updated.contains(legacy));
+            assert!(!reconcile_config(client, &config, Some(bundle), false).unwrap().repaired);
+            assert_eq!(fs::read_to_string(&config).unwrap(), updated);
+        }
+    }
+
+    #[test]
+    fn status_leaves_absent_custom_and_malformed_configs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let bundle = Some(Path::new(
+            "/Applications/Fablecraft.app/Contents/MacOS/fablecraft-mcp",
+        ));
         assert!(
-            codex_entry_present(Some(&updated)).expect("status should parse"),
-            "Codex config should report Fablecraft as enabled"
+            !reconcile_config(Client::Codex, &config, bundle, false)
+                .unwrap()
+                .enabled
+        );
+        assert!(!config.exists());
+        let custom = "[mcp_servers.fablecraft]\ncommand = 'custom-wrapper' # fablecraft-mcp\n";
+        fs::write(&config, custom).unwrap();
+        let status = reconcile_config(Client::Codex, &config, bundle, false).unwrap();
+        assert!(status.needs_repair && !status.enabled && !status.repaired);
+        assert_eq!(fs::read_to_string(&config).unwrap(), custom);
+        fs::write(&config, "[").unwrap();
+        assert!(reconcile_config(Client::Codex, &config, bundle, true).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), "[");
+    }
+
+    #[test]
+    fn disabled_codex_requires_explicit_enable() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let config = config_dir.path().join("config.toml");
+        let binary = Some(Path::new(
+            "/Applications/Fablecraft.app/Contents/MacOS/fablecraft-mcp",
+        ));
+        let disabled = "[mcp_servers.fablecraft]\ncommand='/dev/src-tauri/target/debug/fablecraft-mcp'\nenabled=false\n";
+        fs::write(&config, disabled).unwrap();
+        assert!(
+            !reconcile_config(Client::Codex, &config, binary, false)
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
+        assert!(
+            reconcile_config(Client::Codex, &config, binary, true)
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            reconcile_config(Client::Codex, &config, binary, false)
+                .unwrap()
+                .enabled
         );
     }
 
@@ -459,44 +492,6 @@ url = "https://mcp.linear.app/mcp"
             )
             .to_path_buf()
         ));
-    }
-
-    #[test]
-    fn claude_entry_is_absent_when_config_has_different_command() {
-        let contents = r#"{
-  "mcpServers": {
-    "fablecraft": {
-      "command": "/some/other/binary",
-      "args": []
-    }
-  }
-}"#;
-
-        assert!(!claude_entry_present(Some(contents)).expect("status should parse"));
-    }
-
-    #[test]
-    fn claude_entry_is_absent_when_config_is_missing() {
-        assert!(!claude_entry_present(None).expect("missing config should return false"));
-    }
-
-    #[test]
-    fn claude_entry_rejects_malformed_json_with_invalid_input() {
-        let error = claude_entry_present(Some("{ not valid }"))
-            .expect_err("malformed config should surface an error");
-
-        assert_eq!(error.to_payload().code, "claude_config_parse_failed");
-    }
-
-    #[test]
-    fn codex_entry_is_absent_when_section_references_other_binary() {
-        let contents = r#"
-[mcp_servers.fablecraft]
-command = "/usr/local/bin/other-mcp"
-args = []
-"#;
-
-        assert!(!codex_entry_present(Some(contents)).expect("status should parse"));
     }
 
     #[test]
@@ -538,6 +533,10 @@ url = "https://mcp.linear.app/mcp"
             update_codex_config_contents(None, Path::new("/some/path/with\"quote/fablecraft-mcp"))
                 .expect("config should serialize");
 
-        assert!(updated.contains("command = \"/some/path/with\\\"quote/fablecraft-mcp\""));
+        let doc = parse_codex_config(&updated).unwrap();
+        assert_eq!(
+            doc["mcp_servers"]["fablecraft"]["command"].as_str(),
+            Some("/some/path/with\"quote/fablecraft-mcp")
+        );
     }
 }

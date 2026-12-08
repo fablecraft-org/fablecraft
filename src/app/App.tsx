@@ -90,12 +90,18 @@ const defaultIntegrationStatuses: LocalIntegrationStatuses = {
     binaryPath: null,
     configPath: "",
     enabled: false,
+    needsRepair: false,
+    repaired: false,
+    error: null,
   },
   codex: {
     binaryExists: false,
     binaryPath: null,
     configPath: "",
     enabled: false,
+    needsRepair: false,
+    repaired: false,
+    error: null,
   },
 };
 
@@ -328,7 +334,14 @@ export function App() {
 
   async function refreshIntegrationStatuses() {
     try {
-      setIntegrationStatuses(await loadLocalIntegrationStatuses());
+      const statuses = await loadLocalIntegrationStatuses();
+      setIntegrationStatuses(statuses);
+      const messages: string[] = [];
+      for (const [name, status] of [["Codex", statuses.codex], ["Claude Desktop", statuses.claudeDesktop]] as const) {
+        if (status.repaired) messages.push(`Restart ${name} to use the bundled Fablecraft connector.`);
+        if (status.error) messages.push(`${name}: ${status.error}`);
+      }
+      if (messages.length) setNotice({ message: messages.join(" "), tone: statuses.codex.error || statuses.claudeDesktop.error ? "error" : "info" });
     } catch (error) {
       console.error(error);
     }
@@ -344,12 +357,8 @@ export function App() {
   }, [setScreen]);
 
   useEffect(() => {
-    if (screen !== "workspace") {
-      return;
-    }
-
     void refreshIntegrationStatuses();
-  }, [screen, mode]);
+  }, []);
 
   useEffect(() => {
     if (!notice) {
@@ -923,7 +932,7 @@ export function App() {
       setNotice({
         tone: "info",
         message: status.enabled
-          ? "Codex integration is enabled. Open a new Codex session to pick it up."
+          ? "Codex integration is enabled. Restart Codex to use the configured connector."
           : "Fablecraft could not confirm the Codex integration status.",
       });
     } catch (error) {
@@ -1292,13 +1301,13 @@ export function App() {
     {
       id: "enable-codex",
       keywords: ["mcp", "integration", "codex"],
-      label: `${integrationStatuses.codex.enabled ? "✓ " : ""}Enable Codex`,
+      label: `${integrationStatuses.codex.needsRepair ? "Repair" : integrationStatuses.codex.enabled ? "✓ Enable" : "Enable"} Codex`,
       run: () => runPaletteAction(handleEnableCodex),
     },
     {
       id: "enable-claude-desktop",
       keywords: ["mcp", "integration", "claude", "desktop"],
-      label: `${integrationStatuses.claudeDesktop.enabled ? "✓ " : ""}Enable Claude Desktop`,
+      label: `${integrationStatuses.claudeDesktop.needsRepair ? "Repair" : integrationStatuses.claudeDesktop.enabled ? "✓ Enable" : "Enable"} Claude Desktop`,
       run: () => runPaletteAction(handleEnableClaudeDesktop),
     },
     {

@@ -4,7 +4,7 @@ Fablecraft includes a Claude-compatible local MCP server binary:
 
 - `fablecraft-mcp`
 
-Build it from the repo root:
+For development, build it from the repo root:
 
 ```bash
 npm run mcp:build
@@ -16,7 +16,7 @@ This creates the binary at:
 
 ## Registering With Claude Desktop
 
-Fablecraft does not yet ship as a Claude Desktop `.mcpb` extension package. For now, register the local stdio server directly in Claude Desktop's MCP config.
+In the installed Mac app, choose **Tools → Enable Claude Desktop**. Fablecraft registers the connector inside its own app bundle, so subsequent app updates also update the registered connector. Restart Claude Desktop to load it. The app repairs registrations that used the earlier development build path on launch.
 
 Add an entry like this to `claude_desktop_config.json`:
 
@@ -24,7 +24,7 @@ Add an entry like this to `claude_desktop_config.json`:
 {
   "mcpServers": {
     "fablecraft": {
-      "command": "/Users/callum/Developer/fablecraft/src-tauri/target/release/fablecraft-mcp",
+      "command": "/Applications/Fablecraft.app/Contents/MacOS/fablecraft-mcp",
       "args": [],
       "env": {}
     }

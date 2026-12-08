@@ -63,6 +63,16 @@ jobs:
 
           npm run tauri build -- --bundles dmg,app
 
+      - name: Verify connector version in the updater archive
+        run: |
+          probe=$(mktemp -d)
+          tar -xzf src-tauri/target/release/bundle/macos/*.app.tar.gz -C "$probe"
+          app="$probe/Fablecraft.app/Contents"
+          app_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' |
+            "$app/MacOS/fablecraft-mcp" |
+            jq -es --arg version "$app_version" 'length == 1 and .[0].result.serverInfo.version == $version'
+
       - name: Clean up keychain
         if: always()
         run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db

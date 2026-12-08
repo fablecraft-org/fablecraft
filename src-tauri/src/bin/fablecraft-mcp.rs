@@ -164,23 +164,28 @@ fn handle_tool_call(id: Value, params: Value) -> Value {
                 }),
             )
         }
-        Err(error) => jsonrpc_result(
-            id,
-            json!({
-                "content": [
-                    {
-                        "type": "text",
-                        "text": error.message
+        Err(mut error) => {
+            if error.code == "unsupported_document_version" {
+                error.message = format!("Fablecraft connector {} cannot open this file. {} Reconnect the client to load the connector bundled with the installed Fablecraft app. If the file still needs a newer version, check for a Fablecraft app update.", env!("CARGO_PKG_VERSION"), error.details.as_deref().unwrap_or(&error.message));
+            }
+            jsonrpc_result(
+                id,
+                json!({
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": error.message
+                        }
+                    ],
+                    "isError": true,
+                    "structuredContent": {
+                        "code": error.code,
+                        "details": error.details,
+                        "message": error.message
                     }
-                ],
-                "isError": true,
-                "structuredContent": {
-                    "code": error.code,
-                    "details": error.details,
-                    "message": error.message
-                }
-            }),
-        ),
+                }),
+            )
+        }
     }
 }
 
@@ -527,6 +532,31 @@ mod tests {
 
     fn temp_document_path(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fablecraft-stdio-{label}-{}.fable", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn future_document_reports_the_connector_version_and_reconnect_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.fable");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "user_version", 10000)
+            .unwrap();
+        drop(connection);
+        let response = handle_request(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": TOOL_GET_DOCUMENT, "arguments": {"documentPath": path}}
+        }))
+        .unwrap();
+        let result = &response["result"];
+        assert_eq!(
+            result["structuredContent"]["code"],
+            "unsupported_document_version"
+        );
+        let message = result["content"][0]["text"].as_str().unwrap();
+        for detail in [env!("CARGO_PKG_VERSION"), "10000", "Reconnect"] {
+            assert!(message.contains(detail));
+        }
     }
 
     #[test]

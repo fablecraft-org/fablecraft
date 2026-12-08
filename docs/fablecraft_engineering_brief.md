@@ -250,6 +250,7 @@ animation: ~140ms ease-in-out
 - read tools
 - local Tauri-backed tool registry exposed through invoke commands
 - Claude-compatible local stdio MCP binary: `fablecraft-mcp`
+- A macOS bundle resolves its sibling MCP executable and checks existing Codex TOML and Claude Desktop JSON entries independently on startup. A legacy `src-tauri/target/{release,debug}/fablecraft-mcp` command migrates to the bundle. Registration and repair preserve client options and use an atomic file replacement. A matching command requires no write. The release workflow checks the MCP initialization version against the app version inside the updater archive.
 - Cargo `default-run` remains `fablecraft` so `npm run tauri dev` launches the desktop app binary instead of the MCP binary
 - read tools: `fablecraft_get_open_documents`, `fablecraft_get_document`, `fablecraft_get_card`, `fablecraft_get_subtree`
 - mutation tools: `fablecraft_set_card_text`, `fablecraft_create_child`, `fablecraft_create_sibling_before`, `fablecraft_create_sibling_after`, `fablecraft_move_card`, `fablecraft_wrap_level_in_parent`, `fablecraft_delete_card`

@@ -1409,6 +1409,12 @@ fn repository_result<T>(result: Result<T, AppErrorPayload>) -> AppResult<T> {
     result.map_err(|payload| {
         if payload.code == "stale_document_revision" {
             AppError::conflict("stale_document_revision", payload.message)
+        } else if payload.code == "unsupported_document_version" {
+            AppError::InvalidInput {
+                code: "unsupported_document_version",
+                message: payload.message,
+                details: payload.details,
+            }
         } else {
             AppError::storage("mcp_repository_error", payload.message, payload.details)
         }

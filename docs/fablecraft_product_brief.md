@@ -633,6 +633,7 @@ New document from tree:
 - app exposes structure through a local MCP tool surface
 - read tools: open documents, document, card, subtree, manuscript
 - local Claude-compatible stdio MCP server is available for external tool use
+- The installed Mac app supplies the Codex and Claude Desktop connector with each app update. On launch it repairs integrations registered against the former development build path and prompts the user to restart affected clients. New integrations remain opt-in. The command palette offers Repair for other mismatched commands. A connector that encounters a newer document format reports its version and gives reconnection and update guidance.
 - mutation tools: set card text, create child, create sibling before, create sibling after, move card before/after another card, wrap level from a card-id list, delete card, edit manuscript
 - desktop app writes a local open-document session file so external MCP clients can discover active `.fable` paths; the response may include multiple paths for multiple app instances or future tab/window surfaces
 - `get_document` includes structural tree depth counts, for example `[1, 4, 7, 32]` for card counts by depth from root outward
