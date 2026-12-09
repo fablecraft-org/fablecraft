@@ -39,10 +39,11 @@ describe("SettingsDialog", () => {
 
     expect(container.querySelectorAll("select")).toHaveLength(0);
     expect(container.querySelectorAll('section[data-testid^="setting-row-"]')).toHaveLength(
-      6,
+      5,
     );
     expect(container.textContent).toContain("Text Size");
     expect(container.querySelector('[data-testid="setting-row-card-width"]')).toBeNull();
+    expect(container.querySelector('[data-testid="setting-row-neighbor-cards"]')).toBeNull();
     expect(container.textContent).toContain("Trackpad Pan");
     expect(container.textContent).toContain("Light");
     expect(container.textContent).toContain("Dark");
@@ -175,7 +176,7 @@ describe("SettingsDialog", () => {
       expectOnlyChevron(index % rows.length);
     }
     press("ArrowUp");
-    expectOnlyChevron(5);
+    expectOnlyChevron(4);
 
     const before = { ...useSettingsStore.getState().preferences };
     press("ArrowRight");
@@ -183,7 +184,7 @@ describe("SettingsDialog", () => {
       ...before,
       scrollPan: "disabled",
     });
-    expectOnlyChevron(5);
+    expectOnlyChevron(4);
 
     act(() => {
       rows[1]!.querySelectorAll("button")[1]!.click();

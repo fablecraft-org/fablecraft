@@ -2,13 +2,11 @@ export type UiTheme = "light" | "dark";
 export type UiFont = "serif" | "sans";
 export type UiTextSize = "comfortable" | "large";
 export type UiLineHeight = "compact" | "relaxed";
-export type UiNeighborCards = "visible" | "hidden";
 export type UiScrollPan = "enabled" | "disabled";
 
 export interface UiPreferences {
   font: UiFont;
   lineHeight: UiLineHeight;
-  neighborCards: UiNeighborCards;
   scrollPan: UiScrollPan;
   textSize: UiTextSize;
   theme: UiTheme;
@@ -184,7 +182,6 @@ export function writingTypography(preferences: UiPreferences, zoom: WritingZoom)
 const defaultUiPreferences: UiPreferences = {
   font: "sans",
   lineHeight: "compact",
-  neighborCards: "visible",
   scrollPan: "enabled",
   textSize: "comfortable",
   theme: "light",
@@ -248,11 +245,6 @@ export function normalizeUiPreferences(
       value?.lineHeight,
       ["compact", "relaxed"],
       defaultUiPreferences.lineHeight,
-    ),
-    neighborCards: normalizeEnumValue(
-      value?.neighborCards,
-      ["visible", "hidden"],
-      defaultUiPreferences.neighborCards,
     ),
     scrollPan: normalizeEnumValue(
       value?.scrollPan,

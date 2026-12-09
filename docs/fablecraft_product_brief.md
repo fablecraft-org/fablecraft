@@ -286,6 +286,7 @@ Card note shortcuts and their focus rules are specified in §2.8.
 - When Enter completes a blank-paragraph divide within a card, move all content below the divide into the new sibling below, preserve its formatting, and keep editing with the cursor at the start of that lower section.
 - Tab+Enter → split at line
 - markdown shortcuts render into rich text, including visible headings and lists
+- Pasting a single HTTP or HTTPS URL over selected card or note prose makes the selection a hyperlink and keeps its wording and formatting. Typing after a web link resumes ordinary prose. Clicking a web link in an editor or preview opens it in the default browser on desktop or in a new tab in the web demo. Links underline on hover or keyboard focus in both views.
 - leaving a card removes any trailing empty line from that card
 - unselected cards preserve that rich structure in preview mode
 
@@ -323,7 +324,7 @@ Card note shortcuts and their focus rules are specified in §2.8.
 - overview centers child groups around their parent where possible, while keeping adjacent child sibling centers no more than 200px apart
 - overview uses the same fixed zoom level regardless of which card opened it; navigating between cards does not rescale the overview
 - trackpad / wheel gestures do not trigger overview; once overview is open they pan the structural graph without changing the selected card
-- Tree has three writing sizes. Compact uses 85% of the configured text size and line height, fits up to four columns using a 272px target minimum, and caps cards at 352px. Normal uses the responsive columns described above and the configured typography. Large uses 125% typography and a single centered column capped at 880px. The selected card and its siblings share that column when Neighbor Cards is enabled. Each size fits the available pane width, with 24px side margins or more.
+- Tree has three writing sizes. Compact uses 85% of the configured text size and line height, fits up to four columns using a 272px target minimum, and caps cards at 352px. Normal uses the responsive columns described above and the configured typography. Large uses 125% typography and a single centered column capped at 880px. The selected card and its siblings share that column. Each size fits the available pane width, with 24px side margins or more.
 - Cmd/Ctrl+= or + zooms in and Cmd/Ctrl+- zooms out. Window > Zoom In and Zoom Out follow the same order. Tree steps through Wide Lens → Compact → Normal → Large. Manuscript steps through Compact → Normal → Large with prose widths capped at 612px, 720px, and 900px and the same typography ratios as Tree. Zoom applies to the active pane and stops at either end. The command palette offers direct Tree view choices. Enter in Wide Lens opens Normal in navigation mode.
 - Both panes start at Normal when opening a document and remember their own zoom as the writer switches panes or resizes the window. Tree zoom preserves the selected card, child memory, and keyboard destinations at every size. Tree writing sizes preserve the active editor and selection while resetting shared pan and revealing the caret when needed. Entering or leaving Wide Lens returns Tree to navigation mode. Manuscript zoom keeps the editor and selection in place and reflows the passage margin bars. Directory cards keep their existing sizing and arrangement.
 - overview may leave distant parts of the tree outside the viewport when the centered structural map is larger than the window
@@ -563,7 +564,7 @@ Includes:
 - default reading scale should stay slightly compact to preserve card density
 - line height
 - automatic card width based on the window (no manual width control)
-- neighbor cards visibility
+- Trackpad Pan
 - row-based inline controls instead of native selectors
 - keyboard navigation is preserved: Up/Down move between setting rows, Left/Right change the current row
 - the active row remains selected after immediate preference changes such as switching between light and dark themes
@@ -636,7 +637,8 @@ New document from tree:
 - The installed Mac app supplies the Codex and Claude Desktop connector with each app update. On launch it repairs integrations registered against the former development build path and prompts the user to restart affected clients. New integrations remain opt-in. The command palette offers Repair for other mismatched commands. A connector that encounters a newer document format reports its version and gives reconnection and update guidance.
 - mutation tools: set card text, create child, create sibling before, create sibling after, move card before/after another card, wrap level from a card-id list, delete card, edit manuscript
 - desktop app writes a local open-document session file so external MCP clients can discover active `.fable` paths; the response may include multiple paths for multiple app instances or future tab/window surfaces
-- `get_document` includes structural tree depth counts, for example `[1, 4, 7, 32]` for card counts by depth from root outward
+- `get_document` includes `rootCardIds` with every top-level card ID in workspace order and structural tree depth counts, for example `[1, 4, 7, 32]` for card counts by depth from root outward.
+- `get_subtree` without `cardId` returns the whole card tree as IDs, parent IDs, and depths in depth-first workspace order. With a `cardId`, it returns that card and its descendants with content and notes.
 - `get_document` includes the saved revision and manuscript word and character counts. An absent manuscript has null metadata. Word counts use whitespace-separated text and character counts use UTF-16 code units.
 - `get_manuscript` can read plain text by an inclusive start and exclusive end character offset. Each page provides the editor ranges for its text blocks and the passage links touching them. Clients can pin reads to the saved revision and use the continuation offset for large ranges. Omitting the range reads the full rich manuscript.
 - `edit_manuscript` can insert, replace, or delete text within one text block using the same character offsets and the revision from a read. Edits preserve formatting outside the edited range and use the manuscript passage-link mapping rules. Rich-text edits use editor positions and rich nodes.

@@ -53,6 +53,32 @@ pub fn existing_document_paths(paths: Vec<String>) -> Result<Vec<String>, AppErr
 }
 
 #[tauri::command]
+pub async fn open_web_link(url: String) -> Result<(), AppErrorPayload> {
+    let url = tauri::Url::parse(&url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        .ok_or_else(|| AppError::invalid_input("invalid_web_link", "Expected an HTTP or HTTPS URL."))?;
+
+    #[cfg(target_os = "macos")]
+    let mut opener = std::process::Command::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let mut opener = {
+        let mut command = std::process::Command::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut opener = std::process::Command::new("xdg-open");
+
+    let mut child = opener.arg(url.as_str()).spawn().map_err(|error| {
+        AppError::storage("open_web_link_failed", "Could not open the web link.", Some(error.to_string()))
+    })?;
+    // Reap the launcher in the background. Some Linux launchers wait for the browser to exit.
+    tauri::async_runtime::spawn_blocking(move || child.wait());
+    Ok(())
+}
+
+#[tauri::command]
 pub fn create_document(
     path: String,
     state: State<'_, AppState>,
@@ -568,11 +594,19 @@ fn update_app_state(state: &State<'_, AppState>, summary: &DocumentSummary) {
 mod tests {
     use super::{
         create_untitled_document_in_directory, existing_document_paths,
-        list_fable_directory_for_document, rename_document_on_disk, renamed_fable_document_path,
+        list_fable_directory_for_document, open_web_link, rename_document_on_disk, renamed_fable_document_path,
         validate_deletable_fable_document_path,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn web_link_opener_rejects_non_web_urls() {
+        for url in ["file:///tmp/example", "javascript:alert(1)", "example.com"] {
+            let error = tauri::async_runtime::block_on(open_web_link(url.to_string())).unwrap_err();
+            assert_eq!(error.code, "invalid_web_link");
+        }
+    }
 
     #[test]
     fn rename_leaves_a_future_format_file_in_place() {

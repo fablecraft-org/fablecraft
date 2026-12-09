@@ -13,7 +13,7 @@ use commands::{
     create_document, create_untitled_document_in_directory, delete_fable_document,
     existing_document_paths, list_current_document_directory, list_fable_directory,
     compare_document_history, list_document_history, prepare_document_history, load_historical_snapshot, restore_historical_snapshot, load_current_document,
-    load_current_document_clock, open_document, read_text_file, rename_fable_document,
+    load_current_document_clock, open_document, open_web_link, read_text_file, rename_fable_document,
     save_current_document, save_document, save_document_recovery_copy, take_pending_open_document_paths, write_text_file,
 };
 use integrations::{
@@ -85,6 +85,7 @@ pub fn run() {
             load_current_document_clock,
             load_local_integration_statuses,
             open_document,
+            open_web_link,
             read_text_file,
             rename_fable_document,
             save_current_document,

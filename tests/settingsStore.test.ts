@@ -19,8 +19,9 @@ describe("settings persistence", () => {
   it("writes every preference change back to localStorage", () => {
     useSettingsStore.getState().setTheme("dark");
     useSettingsStore.getState().setFont("serif");
-    useSettingsStore.getState().setNeighborCards("hidden");
+    useSettingsStore.getState().setLineHeight("relaxed");
     useSettingsStore.getState().setScrollPan("disabled");
+    useSettingsStore.getState().setTextSize("large");
 
     const stored = window.localStorage.getItem(STORAGE_KEY);
 
@@ -28,8 +29,9 @@ describe("settings persistence", () => {
     const parsed = JSON.parse(stored!) as Record<string, string>;
     expect(parsed.theme).toBe("dark");
     expect(parsed.font).toBe("serif");
-    expect(parsed.neighborCards).toBe("hidden");
+    expect(parsed.lineHeight).toBe("relaxed");
     expect(parsed.scrollPan).toBe("disabled");
+    expect(parsed.textSize).toBe("large");
   });
 
   it("applies inverse theme variables for notice cards", () => {
@@ -110,10 +112,21 @@ describe("settings persistence", () => {
     });
   });
 
-  it("discards the retired width setting when restoring old preferences", () => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: "dark", cardWidth: "wide" }));
-    expect(loadStoredUiPreferences()).toMatchObject({ theme: "dark" });
-    expect(loadStoredUiPreferences()).not.toHaveProperty("cardWidth");
+  it("discards retired settings when restoring old preferences", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        theme: "dark",
+        scrollPan: "disabled",
+        cardWidth: "wide",
+        neighborCards: "hidden",
+      }),
+    );
+
+    const restored = loadStoredUiPreferences();
+    expect(restored).toMatchObject({ theme: "dark", scrollPan: "disabled" });
+    expect(restored).not.toHaveProperty("cardWidth");
+    expect(restored).not.toHaveProperty("neighborCards");
   });
 
   it("falls back to defaults when stored JSON is corrupted", () => {
@@ -138,13 +151,12 @@ describe("settings persistence", () => {
   it("ignores unknown preference values rather than adopting them", () => {
     window.localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ theme: "hacked", cardWidth: "huge", neighborCards: "maybe" }),
+      JSON.stringify({ theme: "hacked", scrollPan: "maybe" }),
     );
 
     const restored = loadStoredUiPreferences();
 
     expect(restored.theme).toBe("light");
-    expect(restored).not.toHaveProperty("cardWidth");
-    expect(restored.neighborCards).toBe("visible");
+    expect(restored.scrollPan).toBe("enabled");
   });
 });

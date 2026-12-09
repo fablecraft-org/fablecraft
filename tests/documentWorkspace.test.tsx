@@ -2638,50 +2638,6 @@ describe("DocumentWorkspace", () => {
     });
   });
 
-  it("hides neighbor cards without blocking arrow navigation", async () => {
-    const snapshot = makeDocumentSnapshot();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    useDocumentStore.getState().hydrateSnapshot(snapshot);
-    useAppStore.setState({
-      activeDocument: snapshot.summary,
-      mode: "navigation",
-      notice: null,
-      screen: "workspace",
-    });
-    useInteractionStore.setState({
-      activeCardId: "card-root",
-    });
-    useSettingsStore.getState().setNeighborCards("hidden");
-    loadCurrentDocumentSnapshot.mockResolvedValue(snapshot);
-
-    await act(async () => {
-      root.render(<DocumentWorkspace document={snapshot.summary} />);
-    });
-
-    expect(container.querySelector('[data-testid="active-card-shell"]')).not.toBeNull();
-    expect(container.querySelectorAll('[data-testid="tree-card"]')).toHaveLength(0);
-
-    await act(async () => {
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          key: "ArrowRight",
-        }),
-      );
-    });
-
-    expect(useInteractionStore.getState().activeCardId).toBe("card-a");
-    expect(container.querySelector('[data-testid="active-card-shell"]')).not.toBeNull();
-    expect(container.querySelectorAll('[data-testid="tree-card"]')).toHaveLength(0);
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
   it("uses Enter in overview to return to the normal view on the selected card", async () => {
     const snapshot = {
       ...makeDocumentSnapshot(),
@@ -2755,7 +2711,7 @@ describe("DocumentWorkspace", () => {
     });
   });
 
-  it("honors the neighbor preference in Large while keeping vertical navigation available", async () => {
+  it("shows siblings in Large and supports vertical navigation across parent groups", async () => {
     let snapshot = makeDocumentSnapshot();
     snapshot.cards.push(
       { ...snapshot.cards[2]!, id: "card-c", orderIndex: 2 },
@@ -2769,7 +2725,6 @@ describe("DocumentWorkspace", () => {
     useDocumentStore.getState().hydrateSnapshot(snapshot);
     useInteractionStore.getState().setActiveCardId("card-b");
     useAppStore.setState({ mode: "navigation" });
-    useSettingsStore.getState().setNeighborCards("hidden");
     loadCurrentDocumentSnapshot.mockResolvedValue(snapshot);
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -2777,26 +2732,17 @@ describe("DocumentWorkspace", () => {
     await act(async () => { root.render(<DocumentWorkspace document={snapshot.summary} />); });
     const previews = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="tree-card"]'));
     const visibleText = () => previews().map((card) => contentText(card.dataset.contentJson!)).sort();
-    expect(visibleText()).toEqual([]);
     await act(async () => { dispatchNativeMenuAction("view-large"); });
-    expect(visibleText()).toEqual([]);
-    const stage = container.querySelector('[data-testid="document-stage"]') as HTMLElement;
-    expect(stage.style.getPropertyValue("--fc-card-width")).toBe("880px");
-    expect(container.querySelector('[data-testid="empty-child-gap"]')).toBeNull();
+    expect(visibleText()).toEqual(["card-a", "card-c"]);
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(useInteractionStore.getState().activeCardId).toBe("card-c");
-    expect(visibleText()).toEqual([]);
-    // Navigation can still cross parent groups; the newly selected group alone is visible.
+    expect(visibleText()).toEqual(["card-a", "card-b"]);
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(useInteractionStore.getState().activeCardId).toBe("cousin");
-    expect(visibleText()).toEqual([]);
-    await act(async () => { useInteractionStore.getState().setActiveCardId("card-root"); });
-    expect(visibleText()).toEqual([]);
-    await act(async () => { dispatchNativeMenuAction("view-normal"); });
     expect(visibleText()).toEqual([]);
     await act(async () => { root.unmount(); });
   });

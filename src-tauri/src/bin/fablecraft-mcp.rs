@@ -203,7 +203,10 @@ fn scoped_request_fields(
         }
         TOOL_GET_SUBTREE => Ok((
             "subtree",
-            Some(extract_required_string(arguments, "cardId")?),
+            arguments
+                .contains_key("cardId")
+                .then(|| extract_required_string(arguments, "cardId"))
+                .transpose()?,
         )),
         TOOL_CREATE_CHILD => Ok((
             "card",
@@ -240,7 +243,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             TOOL_GET_DOCUMENT,
-            "Read document metadata, including the root card ID, revision ID and manuscript word and character counts.",
+            "Read document metadata, including rootCardIds (all top-level cards in order), the revision ID, and manuscript word and character counts. Pass each root ID to get_subtree to read the whole tree.",
             object_schema(
                 &[(
                     "documentPath",
@@ -283,16 +286,16 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             TOOL_GET_SUBTREE,
-            "Read a card and all descendants in tree order.",
+            "Omit cardId to list all card IDs, parent IDs, and depths in tree order. Supply cardId to read that card and its descendants with content.",
             object_schema(
                 &[
                     (
                         "documentPath",
                         path_schema("Absolute path to a .fable document."),
                     ),
-                    ("cardId", string_schema("Root card id for the subtree.")),
+                    ("cardId", string_schema("Root card ID for a subtree with content. Omit for the entire tree structure.")),
                 ],
-                &["documentPath", "cardId"],
+                &["documentPath"],
             ),
         ),
         tool(
@@ -588,6 +591,10 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == TOOL_GET_DOCUMENT)
             .expect("get document tool should exist");
+        let get_subtree = tools
+            .iter()
+            .find(|tool| tool["name"] == TOOL_GET_SUBTREE)
+            .expect("get subtree tool should exist");
         let set_card_text = tools
             .iter()
             .find(|tool| tool["name"] == TOOL_SET_CARD_TEXT)
@@ -596,6 +603,10 @@ mod tests {
         assert_eq!(
             get_document["inputSchema"]["properties"]["documentPath"]["pattern"],
             ".*\\.fable$"
+        );
+        assert_eq!(
+            get_subtree["inputSchema"]["required"],
+            json!(["documentPath"])
         );
         assert!(set_card_text["description"]
             .as_str()
@@ -637,6 +648,7 @@ mod tests {
             .expect("structured content should be an object");
 
         assert_eq!(structured["cardCount"], Value::from(1));
+        assert_eq!(structured["rootCardIds"], json!([structured["rootCardId"]]));
         assert!(response["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -655,6 +667,102 @@ mod tests {
         }))
         .unwrap()["result"]["structuredContent"]
             .clone()
+    }
+
+    #[test]
+    fn document_metadata_discovers_every_top_level_subtree_in_order() {
+        let path = temp_document_path("document-roots");
+        DocumentRepository::create(path.clone()).unwrap();
+        let initial = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
+        let middle = initial["rootCardId"].as_str().unwrap();
+        let last = call_tool(
+            &path,
+            TOOL_CREATE_SIBLING_AFTER,
+            json!({"siblingCardId": middle}),
+        );
+        let first = call_tool(
+            &path,
+            TOOL_CREATE_SIBLING_BEFORE,
+            json!({"siblingCardId": middle}),
+        );
+        let child = call_tool(
+            &path,
+            TOOL_CREATE_CHILD,
+            json!({"parentCardId": last["cardId"]}),
+        );
+        let grandchild = call_tool(
+            &path,
+            TOOL_CREATE_CHILD,
+            json!({"parentCardId": child["cardId"]}),
+        );
+
+        let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
+        let roots = metadata["rootCardIds"].as_array().unwrap();
+        assert_eq!(
+            metadata["rootCardIds"],
+            json!([first["cardId"], middle, last["cardId"]])
+        );
+        assert_eq!(metadata["rootCardId"], roots[0]);
+        assert_eq!(metadata["treeDepthCounts"], json!([3, 1, 1]));
+
+        let tree = call_tool(&path, TOOL_GET_SUBTREE, json!({}));
+        assert_eq!(
+            tree,
+            json!({
+                "rootCardId": null,
+                "cardCount": 5,
+                "entries": [
+                    {"card": {"id": first["cardId"], "parentId": null}, "depth": 0},
+                    {"card": {"id": middle, "parentId": null}, "depth": 0},
+                    {"card": {"id": last["cardId"], "parentId": null}, "depth": 0},
+                    {"card": {"id": child["cardId"], "parentId": last["cardId"]}, "depth": 1},
+                    {"card": {"id": grandchild["cardId"], "parentId": child["cardId"]}, "depth": 2},
+                ],
+            })
+        );
+        for invalid_id in [Value::Null, json!("  "), json!(123)] {
+            let response = handle_request(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": TOOL_GET_SUBTREE,
+                    "arguments": {"documentPath": path, "cardId": invalid_id}
+                }
+            }))
+            .unwrap();
+            assert_eq!(response["error"]["code"], -32602);
+        }
+        assert_eq!(
+            call_tool(&path, TOOL_GET_SUBTREE, json!({"cardId": "missing"}))["code"],
+            "mcp_card_missing"
+        );
+
+        let card_ids: Vec<Value> = roots
+            .iter()
+            .flat_map(|id| {
+                let subtree = call_tool(&path, TOOL_GET_SUBTREE, json!({"cardId": id}));
+                assert_eq!(&subtree["rootCardId"], id);
+                assert_eq!(subtree["entries"][0]["content"]["type"], "doc");
+                subtree["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["card"]["id"].clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            card_ids,
+            vec![
+                first["cardId"].clone(),
+                json!(middle),
+                last["cardId"].clone(),
+                child["cardId"].clone(),
+                grandchild["cardId"].clone(),
+            ]
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -816,7 +924,12 @@ mod tests {
         let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
         assert_eq!(metadata["cardCount"], 0);
         assert_eq!(metadata["rootCardId"], Value::Null);
+        assert_eq!(metadata["rootCardIds"], json!([]));
         assert_eq!(metadata["treeDepthCounts"], json!([]));
+        assert_eq!(
+            call_tool(&path, TOOL_GET_SUBTREE, json!({})),
+            json!({"rootCardId": null, "cardCount": 0, "entries": []})
+        );
         assert_eq!(
             metadata["manuscript"],
             json!({"wordCount": 1, "characterCount": 5})

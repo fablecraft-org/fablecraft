@@ -257,7 +257,7 @@ animation: ~140ms ease-in-out
 - desktop open/create-and-open writes a small process-keyed session file in the OS temp directory so external MCP clients can discover active `.fable` document paths without talking to the running Tauri process
 - local developer MCP invocation accepts the same `documentPath` and id-bearing argument payloads as the external stdio server; legacy active-card request fields remain supported only as a compatibility fallback
 - MCP mutation responses are lightweight status payloads and do not include a full persisted `DocumentSnapshot`
-- `get_document` returns `treeDepthCounts`; `get_card` returns ordered direct `childCardIds`
+- `get_document` returns `treeDepthCounts` and `rootCardIds`. Both desktop and stdio read the same metadata. The shared sibling ordering sorts top-level IDs by `orderIndex`, then ID. The legacy `rootCardId` remains the first ID or null. `get_card` returns ordered direct `childCardIds`.
 - structured payload limits on tool args and responses
 - the workspace polls a lightweight document clock before loading a full `.fable` snapshot, and commits external changes when there are no unsaved local edits
 - MCP remains available as an external integration surface rather than an in-app command palette action
@@ -320,6 +320,7 @@ animation: ~140ms ease-in-out
 - Enter in a non-empty heading inserts a regular paragraph below the heading without creating a sibling or converting the heading itself
 - Option+Up / Down in edit mode merges with the sibling above or below without leaving edit mode
 - markdown shortcuts render correctly, including visible list and heading styling
+- The shared card and note editor uses a non-inclusive Tiptap Link mark so typing at the end of linked text leaves the mark behind. For a nonempty selection, validate a standalone HTTP(S) URL from the clipboard and apply the link mark through the editor transaction. Other pastes retain normal editor handling. Card previews render HTTP(S) marks as anchors and stop clicks from selecting the containing card. Both renderers use the same hover and focus styles and open validated HTTP(S) URLs through `open_web_link` on desktop or a new tab in the web demo. The desktop command validates the scheme before delegating to the system browser launcher. Existing snapshots retain their saved link marks.
 - preview mode preserves heading and list structure after a card is deselected
 - double-enter creates a sibling below and trims the trailing empty paragraph from the source card
 - Enter on an internal empty top-level paragraph, or at the start of the lower block immediately after an empty paragraph (the third Enter when dividing existing text), splits the live ProseMirror document around the blank paragraph; pass both rich JSON sections through `onCreateBelow`, replace the source and new sibling in one navigation history change, and focus the new sibling at its start in editing mode. Do not flatten the sections to plain text or leave the lower section in the source card.
@@ -355,7 +356,7 @@ animation: ~140ms ease-in-out
 - navigation focus uses the same elevated shadow as the selected editing card
 - dark theme card shadows are disabled; card visibility comes from lighter card-surface tokens, with an even lighter editing surface
 - card number labels use a theme token with a lighter dark-mode value
-- Tree writing sizes filter `isNeighborhood` and ancestor context to the responsive visible depth range, adding grandchildren in four-column layouts. Other branches remain in the full layout and keyboard navigation model. Wide Lens renders the whole projected tree. The hidden-neighbor preference applies to all Tree writing sizes. Visible rich preview cards keep full text contrast without shadow treatment.
+- Tree writing sizes filter `isNeighborhood` and ancestor context to the responsive visible depth range, adding grandchildren in four-column layouts. Other branches remain in the full layout and keyboard navigation model. Wide Lens renders the whole projected tree. Visible rich preview cards keep full text contrast without shadow treatment.
 - immediate parent aligns with the active card
 - `repackColumnAroundAnchor` recalculates top-aligned child targets from current parent positions for cards outside the anchor's sibling group, clamping upward before the anchor and downward after it to preserve spacing and tree order; the immediate child/empty-slot pass also recomputes these targets instead of reusing displaced intermediate centers
 - `stageLayout` retains the full tree navigation layout and remembered-child map. `writingLayout.ts` refines normal visible placement without changing keyboard destinations: center a child group by its full measured height when no valid memory exists; otherwise anchor the remembered child on the parent centerline. Clamp group/remembered-card top to the usable viewport top. Remembered siblings may overflow above; unremembered groups overflow below. Grandchild groups preserve order and pack outward around the preferred return branch to avoid overlap.
@@ -365,7 +366,7 @@ animation: ~140ms ease-in-out
 - the workspace renders that reserved slot as an invisible click target rather than a visible placeholder, and may use it to create the first child when card creation is allowed
 - no nested scroll
 - no scrollbars
-- wheel / trackpad panning moves the normal writing stage. Centered columns retain their responsive depth filter. With neighboring cards enabled, the pan bounds include ancestors and direct children beyond that filter. Horizontal panning mounts those additional cards when they intersect the viewport, preserving their spatial coordinates and the active selection.
+- wheel / trackpad panning moves the normal writing stage. Centered columns retain their responsive depth filter. With Trackpad Pan enabled, the pan bounds include ancestors and direct children beyond that filter. Horizontal panning mounts those additional cards when they intersect the viewport, preserving their spatial coordinates and the active selection.
 - Wide Lens renders every card as a compact first-line title with up to two visible lines, starts with the active card centered, and uses the fixed overview scale defined in `DocumentWorkspace`. `TreeCardButton` title-only shells use theme-specific `--fc-shadow-overview-card` / `--fc-shadow-overview-card-active` tokens instead of outlines. Both use the writing-card 0/12px/28px shadow geometry, with selected alpha increased (light: .08 → .18; dark: .24 → .48); selection changes darkness without changing the layout footprint. All Tree writing sizes share the rich-card shadow behavior. Title-only identity rows omit descendant counts while retaining card numbers and reference indicators.
 - overview uses `overviewTreeLayout` rather than normal `stageLayout`; cards have fixed dimensions, columns follow tree depth, parent/child columns have extra horizontal space, and parent-to-child Bezier connector paths render behind the cards
 - overview connector strokes use warm gray theme tokens, with the selected card's descendant subtree edges and ancestor-path edges using the darker active connector token
@@ -386,7 +387,7 @@ animation: ~140ms ease-in-out
 - Filter visible writing columns by depth while retaining full layout cards for navigation. The fourth column includes the active children’s children. Panning applies one shared offset after structured layout; card selection resets it, while entering editing alone does not. Cards and child groups keep their start within the usable top edge unless an earlier sibling of a remembered anchor must overflow above, or the user pans/reveals a selection.
 - Native window config sets `minWidth: 408`, `minHeight: 320`. Browser embeds may be narrower and still use one column.
 - Verify all four direct Tree view actions, keyboard and native zoom in both directions, endpoint clamping, independence in Both, editor selection retention, Tree navigation and resizing, long-card editing at different sizes, Normal layout restoration, and Wide Lens shadow/badge rendering.
-- Verify breakpoint boundaries, equal widths/constant gaps, long active cards in both modes, uneven child-group centering and overflow, remembered late/tall children, grandchild non-overlap, free pan/reselection, caret reveal and resizing, six-row settings keyboard wrap, and legacy preference migration. Directory and overview behavior remain covered by existing checks.
+- Verify breakpoint boundaries, equal widths/constant gaps, long active cards in both modes, uneven child-group centering and overflow, remembered late/tall children, grandchild non-overlap, free pan/reselection, caret reveal and resizing, five-row settings keyboard wrap, and legacy preference migration. Directory and overview behavior remain covered by existing checks.
 - At two columns, verify that navigating right to a leaf keeps it in the right column with its siblings and shows its parent on the left. Moving vertically onto a sibling with children keeps the group on the right. Entering the group at a card with children places the group on the left, where it stays when selection moves to a leaf. Navigating left restores the parent as the active card in the left column, with its children on the right.
 
 ### Single-plane model
@@ -439,8 +440,7 @@ animation: ~140ms ease-in-out
 - If a save fails after the destination file has been created, the command restores the source as the active document and leaves the destination file on disk.
 - integration setup commands show a tick when the local config already contains the Fablecraft MCP entry
 - Cmd/Ctrl+F opens centered search over the document
-- settings labels clearly distinguish theme, text size, and line height; remove the manual width row, setter, and persisted preference, ignoring legacy width values
-- settings include a neighbor-card visibility preference; hidden mode suppresses non-active normal workspace card shells while preserving keyboard navigation and overview rendering
+- settings include Theme, Font, Text Size, Line Height, and Trackpad Pan. Preference normalization ignores legacy card-width and neighbor-visibility values.
 - settings overlays stay within the viewport and scroll internally when content is tall
 - settings update token-backed UI immediately and persist locally
 - Beta notice dismissal is stored by `src/storage/betaNotice.ts` under the app-wide localStorage key `fablecraft:beta-notice-dismissed`, independently of documents and UI preferences. `App` reads it in the initial state initializer to avoid flashing the bar on subsequent windows or restarts; clicking × persists dismissal before hiding the bar.
@@ -455,9 +455,9 @@ animation: ~140ms ease-in-out
 
 ### MCP
 - `get_open_documents` returns live `.fable` document paths currently advertised by running app instances and prunes stale session entries for files that no longer exist
-- `get_document` returns structured JSON for the active document plane, including `treeDepthCounts`
+- `get_document` returns structured JSON for the active document plane, including `treeDepthCounts` and ordered `rootCardIds`. Verify single-root, multi-root, and empty trees through stdio. Reading each listed subtree in order covers every card once.
 - `get_card` returns structured JSON for the active document plane, including ordered direct `childCardIds`
-- `get_subtree` returns structured JSON for the active document plane
+- `get_subtree` requires `documentPath` for stdio and accepts an optional `cardId` in both stdio and desktop argument payloads. Omitting `cardId` returns `cardCount`, `rootCardId: null`, and flat depth-first `entries` shaped as `{card: {id, parentId}, depth}`. Every top-level card has depth zero and a null parent. An empty tree returns an empty list. With a card ID, the shared traversal starts there at depth zero and returns the existing content and notes payload. Verify multiple roots, grandchildren, empty trees, invalid IDs, and both invocation paths. Both modes use the standard MCP response limit.
 - `set_card_text` persists through the repository, converts Markdown heading lines into TipTap heading nodes, and returns a lightweight status result
 - the Claude-compatible stdio binary accepts explicit `.fable` paths so Claude Desktop can call it directly
 - local integration enablement searches both bundled app locations and nearby `target/release` / `src-tauri/target/release` development binaries

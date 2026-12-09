@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import { contentText } from "../domain/document/content";
+import { openWebLink, webLinkHref } from "../lib/webLinks";
 import { historyAddedClass, type HistoryTextRange } from "./historyAdditions";
 
 interface AnchorPresentation {
@@ -81,11 +82,19 @@ function applyMarks(content: ReactNode, marks: PreviewMark[], anchors: AnchorPre
     }
 
     if (mark.type === "link") {
-      return (
-        <span className="underline" key={`link-${index}`}>
+      const href = webLinkHref(mark.attrs?.href);
+      if (href) {
+        return <a className="fc-web-link" href={href} key={`link-${index}`}
+          target="_blank" rel="noopener noreferrer"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            openWebLink(href);
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}>
           {wrappedContent}
-        </span>
-      );
+        </a>;
+      }
     }
 
     return wrappedContent;

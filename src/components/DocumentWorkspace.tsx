@@ -1264,7 +1264,7 @@ export function DocumentWorkspace({
       : [],
   );
   const columnWidth = uiMetrics.cardWidth + uiMetrics.spacing;
-  const canPanToNeighbors = !disableScrollPan && uiPreferences.scrollPan !== "disabled" && uiPreferences.neighborCards !== "hidden";
+  const isScrollPanEnabled = !disableScrollPan && uiPreferences.scrollPan === "enabled";
   const isCenteredDepth = (depth: number) => depth >= writing.minimumDepth && depth <= writing.maximumDepth;
   const positionedCards = activeSnapshot
     ? stageCards.filter((position) => {
@@ -1287,12 +1287,11 @@ export function DocumentWorkspace({
   const explorerToDocumentOffset =
     explorerCardWidth / 2 + directoryMetrics.cardWidth / 2 + explorerGap;
   const shouldShowDocumentTree = !isExplorerSelectionActive;
-  const panRevealsColumns = canPanToNeighbors && stageOffset.x !== 0;
-  const visibleTreeCards = positionedCards.filter((card) => {
-    if (!isOverviewMode && uiPreferences.neighborCards === "hidden") return card.isActive;
-    return card.inCenteredColumns || (panRevealsColumns &&
-      Math.abs(card.x + stageOffset.x) < (workspaceViewportWidth + uiMetrics.cardWidth) / 2);
-  });
+  const panRevealsColumns = isScrollPanEnabled && stageOffset.x !== 0;
+  const visibleTreeCards = positionedCards.filter((card) =>
+    card.inCenteredColumns || (panRevealsColumns &&
+      Math.abs(card.x + stageOffset.x) < (workspaceViewportWidth + uiMetrics.cardWidth) / 2),
+  );
   const cardNumbers = useMemo(() => activeSnapshot ? buildCardNumberMap(activeSnapshot) : {}, [activeSnapshot?.cards]);
   const documentTitleText = documentNameWithoutExtension(activeSnapshot?.summary.name ?? document.name);
   const titleCard = shouldShowDocumentTree && showTree ? visibleTreeCards.find(({ appearance }) =>
@@ -1394,7 +1393,9 @@ export function DocumentWorkspace({
   const emptyChildGap = isOverviewMode || writing.maximumDepth < 1 || !normalStageLayoutResult.emptyChildGap
     ? null : { ...normalStageLayoutResult.emptyChildGap, x: normalStageLayoutResult.emptyChildGap.x + writing.activeX };
   const overviewConnectors = isOverviewMode ? overviewLayoutResult.connectors : [];
-  const panCards = canPanToNeighbors && shouldShowDocumentTree ? positionedCards : positionedCards.filter((card) => card.inCenteredColumns);
+  const panCards = isScrollPanEnabled && shouldShowDocumentTree
+    ? positionedCards
+    : positionedCards.filter((card) => card.inCenteredColumns);
   const stagePanLimit = panCards.reduce(
     (limits, card) => ({
       x: Math.max(limits.x, Math.abs(card.x) + layoutMetrics.cardWidth),
@@ -2323,6 +2324,7 @@ export function DocumentWorkspace({
         mode === "search" || interaction.getState().workspaceDialog || linkTarget || (historyOpen && !readOnly)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (readOnly && !workspaceRef.current?.parentElement?.contains(target)) return;
+      if (event.key === "Enter" && target?.closest("a.fc-web-link")) return;
       const apple = /Mac|iPhone|iPad/.test(navigator.platform);
       const primary = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       let action: CardNoteCommand | undefined;
@@ -2839,7 +2841,7 @@ export function DocumentWorkspace({
   }
 
   function handleStageWheel(event: ReactWheelEvent<HTMLDivElement>) {
-    if (disableScrollPan || uiPreferences.scrollPan === "disabled") {
+    if (!isScrollPanEnabled) {
       return;
     }
 
@@ -2906,6 +2908,8 @@ export function DocumentWorkspace({
           return;
         }
       }
+
+      if (event.key === "Enter" && target?.closest("a.fc-web-link")) return;
 
       if (isOverviewMode && event.key === "Enter") {
         event.preventDefault();

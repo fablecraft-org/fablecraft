@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Editor } from "@tiptap/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardEditor } from "../src/components/CardEditor";
+import { CardContentPreview } from "../src/components/CardContentPreview";
 import { contentJsonForPlainText, contentText } from "../src/domain/document/content";
 import { NEW_CARD_EDITOR_DOCUMENT_JSON } from "../src/domain/document/editorDocument";
 import { CARD_CLIPBOARD_MIME_TYPE, createCardCopyPayload, encodeCardClipboardPayload } from "../src/domain/document/clipboard";
@@ -75,6 +76,83 @@ describe("CardEditor keyboard behavior", () => {
       }
     ).IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
     document.body.innerHTML = "";
+  });
+
+  it("links selected prose on URL paste and keeps subsequent typing outside the link", async () => {
+    const url = "https://example.com/article";
+    const { container, props, root } = renderEditor();
+    await act(async () => { root.render(<CardEditor {...props} />); });
+    const { editor } = container.querySelector(".ProseMirror") as HTMLElement & { editor: Editor };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", url);
+
+    await act(async () => {
+      editor.commands.setTextSelection({ from: 7, to: 12 });
+      editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+      editor.commands.setTextSelection(12);
+      editor.view.dispatch(editor.state.tr.insertText(". The next sentence."));
+    });
+
+    expect(editor.state.doc.firstChild?.textContent).toBe("Hello world. The next sentence.");
+    const link = container.querySelector<HTMLAnchorElement>("a.fc-web-link");
+    expect(link?.textContent).toBe("world");
+    expect(link?.getAttribute("href")).toBe(url);
+
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      await act(async () => { link?.click(); });
+      expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    } finally {
+      open.mockRestore();
+      await act(async () => { root.unmount(); });
+    }
+  });
+
+  it("inserts and links the URL when pasting at a caret", async () => {
+    const url = "https://example.com/article";
+    const { container, props, root } = renderEditor();
+    await act(async () => { root.render(<CardEditor {...props} />); });
+    const { editor } = container.querySelector(".ProseMirror") as HTMLElement & { editor: Editor };
+    await act(async () => {
+      editor.commands.setTextSelection(7);
+      editor.view.pasteText(url);
+    });
+    expect(editor.state.doc.firstChild?.textContent).toBe(`Hello ${url}world`);
+    expect(container.querySelector("a")?.textContent).toBe(url);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("opens a saved web link from a preview without triggering the containing card", async () => {
+    const url = "https://example.com/article";
+    const { container, props, root } = renderEditor({
+      contentJson: JSON.stringify({
+        type: "doc",
+        content: [{
+          type: "paragraph",
+          content: [{
+            type: "text",
+            text: "The linked title and following prose.",
+            marks: [{ type: "link", attrs: { href: url } }, { type: "italic" }],
+          }],
+        }],
+      }),
+    });
+    const selectCard = vi.fn();
+    await act(async () => {
+      root.render(<div onClick={selectCard}><CardContentPreview contentJson={props.contentJson} /></div>);
+    });
+    expect(container.querySelector("em")?.textContent).toBe("The linked title and following prose.");
+    const link = container.querySelector<HTMLAnchorElement>("a.fc-web-link");
+    expect(link?.getAttribute("href")).toBe(url);
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      await act(async () => { link?.click(); });
+      expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      expect(selectCard).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      await act(async () => { root.unmount(); });
+    }
   });
 
   it("places the caret after the last paragraph when entering with end placement", async () => {

@@ -145,6 +145,14 @@ code {
   margin: 0;
 }
 
+.fc-editor a.fc-web-link {
+  cursor: pointer;
+}
+
+.fc-editor a.fc-web-link:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
 .fc-preview > * {
   margin: 0;
 }

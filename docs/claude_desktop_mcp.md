@@ -56,7 +56,7 @@ Recommended sequence inside Claude:
 
 1. `fablecraft_get_open_documents` when the document path is not already known
 2. `fablecraft_get_document`
-3. `fablecraft_get_subtree`
+3. `fablecraft_get_subtree` with only `documentPath` to discover the entire tree. Pass a `cardId` to read that branch's content.
 4. Mutation tools such as `fablecraft_set_card_text`, `fablecraft_create_child`, or `fablecraft_delete_card`
 
 ## Current Tool Set
@@ -82,7 +82,9 @@ Mutation tools:
 
 Folder-context operations such as deleting a `.fable` document use the desktop confirmation flow.
 
-`fablecraft_get_document` returns `treeDepthCounts`, where `[1, 4, 7, 32]` means the root depth has 1 card, the next depth has 4 cards, and so on. `fablecraft_get_card` returns ordered direct `childCardIds`. Mutation tools return lightweight status payloads rather than full document snapshots.
+`fablecraft_get_document` returns ordered top-level IDs in `rootCardIds` and the first ID in the legacy `rootCardId` field. An empty tree returns `rootCardIds: []` and `rootCardId: null`. It also returns `treeDepthCounts`, where `[1, 4, 7, 32]` means the root depth has 1 card, the next depth has 4 cards, and so on. `fablecraft_get_card` returns ordered direct `childCardIds`. Mutation tools return lightweight status payloads rather than full document snapshots.
+
+Without `cardId`, `fablecraft_get_subtree` returns a flat list of `entries` in depth-first order with `card.id`, `card.parentId`, and `depth`. Top-level cards have depth zero and a null parent. `rootCardId` is null for this document-wide read. To retrieve rich content, plain text, and notes for a branch, call the tool again with the branch's `cardId`. Large responses remain subject to the MCP payload limit.
 
 ### Manuscript ranges
 

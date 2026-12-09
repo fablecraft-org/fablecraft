@@ -126,7 +126,7 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "document".to_string(),
         },
         McpToolDefinition {
-            description: "Read summary metadata, the saved revision and manuscript word and character counts.".to_string(),
+            description: "Read document metadata, including rootCardIds (all top-level cards in order), the saved revision, and manuscript word and character counts.".to_string(),
             input_example: "{\n  \"documentPath\": \"/path/to/story.fable\"\n}".to_string(),
             is_mutation: false,
             name: TOOL_GET_DOCUMENT.to_string(),
@@ -156,9 +156,9 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "card".to_string(),
         },
         McpToolDefinition {
-            description: "Read the selected card and its descendants in tree order.".to_string(),
+            description: "Omit cardId to list all card IDs, parent IDs, and depths in tree order. Supply cardId to read that card and its descendants with content.".to_string(),
             input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"cardId\": \"card-id\"\n}"
+                "{\n  \"documentPath\": \"/path/to/story.fable\"\n}"
                     .to_string(),
             is_mutation: false,
             name: TOOL_GET_SUBTREE.to_string(),
@@ -350,12 +350,11 @@ fn read_document(
     snapshot: DocumentSnapshot,
     request: McpToolRequest,
 ) -> AppResult<McpToolResponse> {
-    let root_card_id = snapshot
-        .cards
-        .iter()
-        .find(|card| card.parent_id.is_none())
-        .map(|card| &card.id);
-    if root_card_id.is_none() && !snapshot.cards.is_empty() {
+    let root_card_ids = sorted_cards_for_parent(&snapshot.cards, None)
+        .into_iter()
+        .map(|card| &card.id)
+        .collect::<Vec<_>>();
+    if root_card_ids.is_empty() && !snapshot.cards.is_empty() {
         return Err(AppError::storage(
             "missing_root_card",
             "The open document is missing its root card.",
@@ -375,7 +374,8 @@ fn read_document(
         .transpose()?;
     let payload = json!({
         "summary": snapshot.summary,
-        "rootCardId": root_card_id,
+        "rootCardId": root_card_ids.first(),
+        "rootCardIds": root_card_ids,
         "cardCount": snapshot.cards.len(),
         "treeDepthCounts": tree_depth_counts(&snapshot),
         "hasManuscript": snapshot.manuscript.is_some(),
@@ -541,12 +541,40 @@ fn read_card(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<M
 }
 
 fn read_subtree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<McpToolResponse> {
-    let card = card_for_request(&snapshot, request.card_id.as_deref())?;
-    let ordered_cards = subtree_cards(&snapshot, &card.id);
+    let root = request
+        .card_id
+        .as_deref()
+        .map(|id| card_for_request(&snapshot, Some(id)))
+        .transpose()?;
+    let ordered_cards = subtree_cards(&snapshot, root);
+    let Some(root) = root else {
+        let entries = ordered_cards
+            .iter()
+            .map(|(card, depth)| {
+                json!({
+                    "card": { "id": card.id, "parentId": card.parent_id },
+                    "depth": depth,
+                })
+            })
+            .collect::<Vec<_>>();
+        let payload = json!({
+            "cardCount": entries.len(),
+            "entries": entries,
+            "rootCardId": null,
+        });
+        return Ok(McpToolResponse {
+            result_json: serialize_result(&payload)?,
+            scope: request.scope,
+            snapshot: None,
+            summary: format!("Loaded the document tree with {} card(s).", entries.len()),
+            tool_name: request.tool_name,
+        });
+    };
+
     let entries = ordered_cards
         .iter()
-        .map(|(card_id, depth)| {
-            let payload = card_payload(&snapshot, card_id)?;
+        .map(|(card, depth)| {
+            let payload = card_payload(&snapshot, &card.id)?;
 
             Ok(json!({
                 "card": payload["card"].clone(),
@@ -560,7 +588,7 @@ fn read_subtree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResul
     let payload = json!({
         "cardCount": entries.len(),
         "entries": entries,
-        "rootCardId": card.id,
+        "rootCardId": root.id,
     });
 
     Ok(McpToolResponse {
@@ -569,7 +597,7 @@ fn read_subtree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResul
         snapshot: None,
         summary: format!(
             "Loaded subtree rooted at {} with {} card(s).",
-            card.id,
+            root.id,
             ordered_cards.len()
         ),
         tool_name: request.tool_name,
@@ -1358,7 +1386,10 @@ fn scoped_request_fields(
         )),
         TOOL_GET_SUBTREE => Ok((
             "subtree",
-            Some(extract_required_argument_string(arguments, "cardId")?),
+            arguments
+                .contains_key("cardId")
+                .then(|| extract_required_argument_string(arguments, "cardId"))
+                .transpose()?,
         )),
         TOOL_CREATE_CHILD => Ok((
             "card",
@@ -1598,12 +1629,15 @@ fn parse_content_json(content_json: &str) -> AppResult<Value> {
     })
 }
 
-fn subtree_cards(snapshot: &DocumentSnapshot, root_card_id: &str) -> Vec<(String, usize)> {
-    let mut child_map: HashMap<Option<String>, Vec<&crate::storage::CardRecord>> = HashMap::new();
+fn subtree_cards<'a>(
+    snapshot: &'a DocumentSnapshot,
+    root: Option<&'a crate::storage::CardRecord>,
+) -> Vec<(&'a crate::storage::CardRecord, usize)> {
+    let mut child_map: HashMap<Option<&str>, Vec<&crate::storage::CardRecord>> = HashMap::new();
 
     for card in &snapshot.cards {
         child_map
-            .entry(card.parent_id.clone())
+            .entry(card.parent_id.as_deref())
             .or_default()
             .push(card);
     }
@@ -1617,15 +1651,22 @@ fn subtree_cards(snapshot: &DocumentSnapshot, root_card_id: &str) -> Vec<(String
     }
 
     let mut ordered_cards = Vec::new();
-    let mut stack = vec![(root_card_id.to_string(), 0_usize)];
+    let mut stack = match root {
+        Some(card) => vec![(card, 0_usize)],
+        None => child_map
+            .get(&None)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|&card| (card, 0))
+            .collect(),
+    };
 
-    while let Some((card_id, depth)) = stack.pop() {
-        ordered_cards.push((card_id.clone(), depth));
+    while let Some((card, depth)) = stack.pop() {
+        ordered_cards.push((card, depth));
 
-        if let Some(children) = child_map.get(&Some(card_id.clone())) {
-            for child in children.iter().rev() {
-                stack.push((child.id.clone(), depth + 1));
-            }
+        if let Some(children) = child_map.get(&Some(card.id.as_str())) {
+            stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
         }
     }
 
@@ -1877,6 +1918,26 @@ mod tests {
             {"type": "cardLink", "attrs": {"targetCardId": "fixed", "label": "B08"}}
         ]}]});
         assert_eq!(collect_text(&content), "B08");
+    }
+
+    #[test]
+    fn desktop_subtree_request_without_card_id_ignores_legacy_active_card() {
+        let path = temp_document_path("desktop-tree");
+        DocumentRepository::create(path.clone()).unwrap();
+
+        let (_, normalized) = external_style_request(McpToolRequest {
+            arguments_json: Some(json!({"documentPath": path}).to_string()),
+            card_id: Some("legacy-active-card".to_string()),
+            ..request(TOOL_GET_SUBTREE)
+        })
+        .unwrap()
+        .unwrap();
+        let response = invoke_mcp_tool_inner(path.clone(), normalized).unwrap();
+        let payload: Value = serde_json::from_str(&response.result_json).unwrap();
+        assert_eq!(payload["cardCount"], 1);
+        assert!(payload["entries"][0]["card"]["id"].is_string());
+        assert!(payload["entries"][0].get("content").is_none());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
