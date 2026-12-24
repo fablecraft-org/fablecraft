@@ -1,3 +1,4 @@
+import { confirmWebPreview } from "./webLinkMark";
 import { Extension, type Editor } from "@tiptap/core";
 import { Slice, type Node as ProseNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
@@ -248,6 +249,7 @@ export function ManuscriptPane(props: ManuscriptPaneProps) {
         paste: (_view, event) => latest.current.readOnly || applyPaste(event),
         cut: (_view, event) => latest.current.readOnly || cutSelection(event),
       },
+      handleKeyDown: confirmWebPreview,
       transformPastedHTML: (html) => html
         .replace(/<span([^>]*data-fc-card-link[^>]*)>([\s\S]*?)<\/span>/gi, "$2"),
     },

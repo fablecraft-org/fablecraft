@@ -1,3 +1,4 @@
+mod web_preview;
 mod app_state;
 mod commands;
 mod error;
@@ -86,6 +87,7 @@ pub fn run() {
             load_local_integration_statuses,
             open_document,
             open_web_link,
+            web_preview::fetch_preview_resource,
             read_text_file,
             rename_fable_document,
             save_current_document,

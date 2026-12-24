@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,6 @@ use crate::storage::{
 };
 
 const EMPTY_EDITOR_DOCUMENT: &str = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#;
-const NEW_CARD_EDITOR_DOCUMENT: &str = EMPTY_EDITOR_DOCUMENT;
 const MAX_MCP_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_MCP_PAYLOAD_BYTES: usize = 128 * 1024;
 const TOOL_GET_OPEN_DOCUMENTS: &str = "fablecraft_get_open_documents";
@@ -23,13 +22,10 @@ const TOOL_GET_DOCUMENT: &str = "fablecraft_get_document";
 const TOOL_GET_MANUSCRIPT: &str = "fablecraft_get_manuscript";
 const TOOL_EDIT_MANUSCRIPT: &str = "fablecraft_edit_manuscript";
 const TOOL_GET_CARD: &str = "fablecraft_get_card";
-const TOOL_GET_SUBTREE: &str = "fablecraft_get_subtree";
+const TOOL_GET_TREE: &str = "fablecraft_get_tree";
 const TOOL_SET_CARD_TEXT: &str = "fablecraft_set_card_text";
-const TOOL_CREATE_CHILD: &str = "fablecraft_create_child";
-const TOOL_CREATE_SIBLING_BEFORE: &str = "fablecraft_create_sibling_before";
-const TOOL_CREATE_SIBLING_AFTER: &str = "fablecraft_create_sibling_after";
+const TOOL_CREATE_CARD: &str = "fablecraft_create_card";
 const TOOL_MOVE_CARD: &str = "fablecraft_move_card";
-const TOOL_WRAP_LEVEL_IN_PARENT: &str = "fablecraft_wrap_level_in_parent";
 const TOOL_DELETE_CARD: &str = "fablecraft_delete_card";
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,9 +57,57 @@ pub struct McpToolResponse {
     pub tool_name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ReadFormat {
+    PlainText,
+    RichJson,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadCardArgs {
+    format: ReadFormat,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadTreeArgs {
+    format: ReadFormat,
+    page_size: Option<usize>,
+    cursor: Option<TreeCursor>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeCursor {
+    document_id: String,
+    revision_id: Option<String>,
+    card_id: Option<String>,
+    format: ReadFormat,
+    offset: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateCardArgs {
+    placement: CreatePlacement,
+    reference_card_id: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum CreatePlacement {
+    Root,
+    Child,
+    Before,
+    After,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadManuscriptArgs {
+    format: ReadFormat,
     revision_id: Option<String>,
     start_char: Option<usize>,
     end_char: Option<usize>,
@@ -91,18 +135,14 @@ struct SetCardTextArgs {
 struct MoveCardArgs {
     after_card_id: Option<String>,
     before_card_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WrapLevelArgs {
-    #[serde(default, rename = "cardIds")]
-    card_ids: Vec<String>,
+    parent_card_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum MovePlacement {
     After,
     Before,
+    Child,
 }
 
 impl MovePlacement {
@@ -110,6 +150,7 @@ impl MovePlacement {
         match self {
             MovePlacement::After => "after",
             MovePlacement::Before => "before",
+            MovePlacement::Child => "child",
         }
     }
 }
@@ -126,15 +167,15 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "document".to_string(),
         },
         McpToolDefinition {
-            description: "Read document metadata, including rootCardIds (all top-level cards in order), the saved revision, and manuscript word and character counts.".to_string(),
+            description: "Read document metadata and a lightweight map of every card ID, parent ID, and depth in tree order.".to_string(),
             input_example: "{\n  \"documentPath\": \"/path/to/story.fable\"\n}".to_string(),
             is_mutation: false,
             name: TOOL_GET_DOCUMENT.to_string(),
             scope: "document".to_string(),
         },
         McpToolDefinition {
-            description: "Read a manuscript character range with its revision and passage links. Omit the range for the full rich-text manuscript.".to_string(),
-            input_example: r#"{"documentPath":"/path/to/story.fable","revisionId":"revision-id","startChar":0,"endChar":100}"#.to_string(),
+            description: "Read the manuscript in plainText or richJson format. Plain text supports UTF-16 ranges and pagination.".to_string(),
+            input_example: r#"{"documentPath":"/path/to/story.fable","format":"plainText","revisionId":"revision-id","startChar":0,"endChar":100}"#.to_string(),
             is_mutation: false,
             name: TOOL_GET_MANUSCRIPT.to_string(),
             scope: "document".to_string(),
@@ -147,21 +188,17 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "document".to_string(),
         },
         McpToolDefinition {
-            description: "Read one card.".to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"cardId\": \"card-id\"\n}"
-                    .to_string(),
+            description: "Read one card in plainText or richJson format.".to_string(),
+            input_example: r#"{"documentPath":"/path/to/story.fable","cardId":"card-id","format":"richJson"}"#.to_string(),
             is_mutation: false,
             name: TOOL_GET_CARD.to_string(),
             scope: "card".to_string(),
         },
         McpToolDefinition {
-            description: "Omit cardId to list all card IDs, parent IDs, and depths in tree order. Supply cardId to read that card and its descendants with content.".to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\"\n}"
-                    .to_string(),
+            description: "Read a page of cards and notes in plainText or richJson format. Omit cardId for the whole tree and pass nextCursor back to continue.".to_string(),
+            input_example: r#"{"documentPath":"/path/to/story.fable","format":"plainText"}"#.to_string(),
             is_mutation: false,
-            name: TOOL_GET_SUBTREE.to_string(),
+            name: TOOL_GET_TREE.to_string(),
             scope: "subtree".to_string(),
         },
         McpToolDefinition {
@@ -175,36 +212,14 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "card".to_string(),
         },
         McpToolDefinition {
-            description: "Create an empty child card beneath the selected card.".to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"parentCardId\": \"card-id\"\n}"
-                    .to_string(),
+            description: "Create a root, child, or sibling card with optional initial text.".to_string(),
+            input_example: r#"{"documentPath":"/path/to/story.fable","placement":"child","referenceCardId":"card-id","text":"New card"}"#.to_string(),
             is_mutation: true,
-            name: TOOL_CREATE_CHILD.to_string(),
+            name: TOOL_CREATE_CARD.to_string(),
             scope: "card".to_string(),
         },
         McpToolDefinition {
-            description: "Create an empty sibling card immediately after the selected card."
-                .to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"siblingCardId\": \"card-id\"\n}"
-                    .to_string(),
-            is_mutation: true,
-            name: TOOL_CREATE_SIBLING_AFTER.to_string(),
-            scope: "card".to_string(),
-        },
-        McpToolDefinition {
-            description: "Create an empty sibling card immediately before the selected card."
-                .to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"siblingCardId\": \"card-id\"\n}"
-                    .to_string(),
-            is_mutation: true,
-            name: TOOL_CREATE_SIBLING_BEFORE.to_string(),
-            scope: "card".to_string(),
-        },
-        McpToolDefinition {
-            description: "Move a card before or after another card, reparenting it when needed."
+            description: "Move a card before or after another card, or append it as the last child of parentCardId."
                 .to_string(),
             input_example:
                 "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"cardId\": \"card-to-move\",\n  \"afterCardId\": \"target-card\"\n}"
@@ -214,17 +229,7 @@ pub fn list_mcp_tools() -> Vec<McpToolDefinition> {
             scope: "card".to_string(),
         },
         McpToolDefinition {
-            description: "Wrap a contiguous list of sibling cards in a new empty parent card."
-                .to_string(),
-            input_example:
-                "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"cardIds\": [\"card-a\", \"card-b\"]\n}"
-                    .to_string(),
-            is_mutation: true,
-            name: TOOL_WRAP_LEVEL_IN_PARENT.to_string(),
-            scope: "card".to_string(),
-        },
-        McpToolDefinition {
-            description: "Delete the selected card and its subtree.".to_string(),
+            description: "Delete a card and its descendants. Deleting the last root leaves an empty card tree.".to_string(),
             input_example:
                 "{\n  \"documentPath\": \"/path/to/story.fable\",\n  \"cardId\": \"card-id\"\n}"
                     .to_string(),
@@ -278,13 +283,10 @@ fn invoke_mcp_tool_inner(path: PathBuf, request: McpToolRequest) -> AppResult<Mc
         TOOL_GET_CARD => read_card(snapshot, request),
         TOOL_GET_MANUSCRIPT => read_manuscript(snapshot, request),
         TOOL_EDIT_MANUSCRIPT => edit_manuscript(path, snapshot, request),
-        TOOL_GET_SUBTREE => read_subtree(snapshot, request),
+        TOOL_GET_TREE => read_tree(snapshot, request),
         TOOL_SET_CARD_TEXT => mutate_card_text(path, snapshot, request),
-        TOOL_CREATE_CHILD => create_child(path, snapshot, request),
-        TOOL_CREATE_SIBLING_BEFORE => create_sibling_before(path, snapshot, request),
-        TOOL_CREATE_SIBLING_AFTER => create_sibling_after(path, snapshot, request),
+        TOOL_CREATE_CARD => create_card(path, snapshot, request),
         TOOL_MOVE_CARD => move_card(path, snapshot, request),
-        TOOL_WRAP_LEVEL_IN_PARENT => wrap_level(path, snapshot, request),
         TOOL_DELETE_CARD => delete_card(path, snapshot, request),
         _ => Err(AppError::invalid_input(
             "mcp_tool_missing",
@@ -312,24 +314,26 @@ fn normalize_tool_name(tool_name: &str) -> &str {
         "fablecraft.get_manuscript" => TOOL_GET_MANUSCRIPT,
         "fablecraft.edit_manuscript" => TOOL_EDIT_MANUSCRIPT,
         "fablecraft.get_card" => TOOL_GET_CARD,
-        "fablecraft.get_subtree" => TOOL_GET_SUBTREE,
+        "fablecraft.get_tree" => TOOL_GET_TREE,
         "fablecraft.set_card_text" => TOOL_SET_CARD_TEXT,
-        "fablecraft.create_child" => TOOL_CREATE_CHILD,
-        "fablecraft.create_sibling_before" => TOOL_CREATE_SIBLING_BEFORE,
-        "fablecraft.create_sibling_after" => TOOL_CREATE_SIBLING_AFTER,
+        "fablecraft.create_card" => TOOL_CREATE_CARD,
         "fablecraft.move_card" => TOOL_MOVE_CARD,
-        "fablecraft.wrap_level_in_parent" => TOOL_WRAP_LEVEL_IN_PARENT,
         "fablecraft.delete_card" => TOOL_DELETE_CARD,
         _ => tool_name,
     }
 }
 
 fn get_open_documents(request: McpToolRequest) -> AppResult<McpToolResponse> {
-    let session_file = read_open_document_sessions()?;
+    let mut session_file = read_open_document_sessions()?;
+    session_file
+        .open_documents
+        .sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
+    let mut seen_paths = HashSet::new();
     let document_paths = session_file
         .open_documents
         .iter()
-        .map(|session| session.document_path.clone())
+        .map(|session| session.document_path.as_str())
+        .filter(|path| seen_paths.insert(*path))
         .collect::<Vec<_>>();
     let payload = json!({
         "documentPaths": document_paths,
@@ -350,11 +354,8 @@ fn read_document(
     snapshot: DocumentSnapshot,
     request: McpToolRequest,
 ) -> AppResult<McpToolResponse> {
-    let root_card_ids = sorted_cards_for_parent(&snapshot.cards, None)
-        .into_iter()
-        .map(|card| &card.id)
-        .collect::<Vec<_>>();
-    if root_card_ids.is_empty() && !snapshot.cards.is_empty() {
+    let ordered_cards = cards_in_tree_order(&snapshot, None);
+    if ordered_cards.is_empty() && !snapshot.cards.is_empty() {
         return Err(AppError::storage(
             "missing_root_card",
             "The open document is missing its root card.",
@@ -372,12 +373,22 @@ fn read_document(
             }))
         })
         .transpose()?;
+    let mut depth_counts = Vec::new();
+    let tree = ordered_cards
+        .into_iter()
+        .map(|(card, depth)| {
+            if depth_counts.len() <= depth {
+                depth_counts.resize(depth + 1, 0_usize);
+            }
+            depth_counts[depth] += 1;
+            json!({"cardId": card.id, "parentId": card.parent_id, "depth": depth})
+        })
+        .collect::<Vec<_>>();
     let payload = json!({
         "summary": snapshot.summary,
-        "rootCardId": root_card_ids.first(),
-        "rootCardIds": root_card_ids,
+        "tree": tree,
         "cardCount": snapshot.cards.len(),
-        "treeDepthCounts": tree_depth_counts(&snapshot),
+        "treeDepthCounts": depth_counts,
         "hasManuscript": snapshot.manuscript.is_some(),
         "manuscript": manuscript,
         "revisionId": snapshot.revisions.first().map(|revision| &revision.id),
@@ -415,18 +426,25 @@ fn read_manuscript(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppRe
         summary: "Loaded manuscript.".to_string(),
         tool_name: request.tool_name,
     };
-    match (args.start_char, args.end_char) {
-        (None, None) => {
+    match (args.format, args.start_char, args.end_char) {
+        (ReadFormat::RichJson, None, None) => {
             response.result_json = serialize_result(&json!({
                 "revisionId": revision_id,
                 "manuscript": snapshot.manuscript,
             }))?;
         }
-        (Some(start), Some(end)) if start <= end => {
+        (ReadFormat::PlainText, requested_start, requested_end) => {
             let prose = snapshot.manuscript.as_ref().ok_or_else(|| {
                 AppError::not_found("manuscript_missing", "This document has no manuscript.")
             })?;
             let plain = PlainText::from_manuscript(prose)?;
+            let start = requested_start.unwrap_or(0);
+            let end = requested_end.unwrap_or(plain.character_count);
+            if start > end {
+                return Err(AppError::invalid_input(
+                    "mcp_invalid_arguments", "startChar must be at or before endChar.",
+                ));
+            }
             let start_byte = plain.byte_index(start)?;
             let end_byte = plain.byte_index(end)?;
             let requested = &plain.text[start_byte..end_byte];
@@ -473,7 +491,7 @@ fn read_manuscript(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppRe
         _ => {
             return Err(AppError::invalid_input(
                 "mcp_invalid_arguments",
-                "Supply both startChar and endChar as an ordered range.",
+                "Character ranges are available only with plainText format.",
             ))
         }
     }
@@ -529,7 +547,8 @@ fn edit_manuscript(
 
 fn read_card(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<McpToolResponse> {
     let card = card_for_request(&snapshot, request.card_id.as_deref())?;
-    let payload = card_payload(&snapshot, &card.id)?;
+    let args: ReadCardArgs = parse_arguments(request.arguments_json)?;
+    let payload = card_payload(&snapshot, card, args.format)?;
 
     Ok(McpToolResponse {
         result_json: serialize_result(&payload)?,
@@ -540,68 +559,88 @@ fn read_card(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<M
     })
 }
 
-fn read_subtree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<McpToolResponse> {
+fn read_tree(snapshot: DocumentSnapshot, request: McpToolRequest) -> AppResult<McpToolResponse> {
+    let args: ReadTreeArgs = parse_arguments(request.arguments_json)?;
+    let page_size = args.page_size.unwrap_or(50);
+    if !(1..=100).contains(&page_size) {
+        return Err(AppError::invalid_input(
+            "mcp_invalid_arguments", "pageSize must be between 1 and 100.",
+        ));
+    }
+    let document_id = snapshot.summary.document_id.as_str();
+    let revision_id = snapshot.revisions.first().map(|revision| revision.id.as_str());
+    let card_id = request.card_id.as_deref();
+    let offset = match args.cursor {
+        None => 0,
+        Some(cursor) => {
+            if cursor.document_id != document_id
+                || cursor.card_id.as_deref() != card_id
+                || cursor.format != args.format
+                || cursor.offset == 0
+            {
+                return Err(AppError::invalid_input(
+                    "mcp_invalid_arguments", "Reuse the cursor with the same document, cardId, and format.",
+                ));
+            }
+            if cursor.revision_id.as_deref() != revision_id {
+                return Err(AppError::conflict(
+                    "stale_document_revision", "The document changed. Restart the tree read without a cursor.",
+                ));
+            }
+            cursor.offset
+        }
+    };
     let root = request
         .card_id
         .as_deref()
         .map(|id| card_for_request(&snapshot, Some(id)))
         .transpose()?;
-    let ordered_cards = subtree_cards(&snapshot, root);
-    let Some(root) = root else {
-        let entries = ordered_cards
-            .iter()
-            .map(|(card, depth)| {
-                json!({
-                    "card": { "id": card.id, "parentId": card.parent_id },
-                    "depth": depth,
-                })
-            })
-            .collect::<Vec<_>>();
-        let payload = json!({
-            "cardCount": entries.len(),
-            "entries": entries,
-            "rootCardId": null,
-        });
-        return Ok(McpToolResponse {
-            result_json: serialize_result(&payload)?,
-            scope: request.scope,
-            snapshot: None,
-            summary: format!("Loaded the document tree with {} card(s).", entries.len()),
-            tool_name: request.tool_name,
-        });
-    };
-
-    let entries = ordered_cards
-        .iter()
+    let ordered_cards = cards_in_tree_order(&snapshot, root);
+    let total = ordered_cards.len();
+    if offset != 0 && offset >= total {
+        return Err(AppError::invalid_input(
+            "mcp_invalid_arguments", "The tree cursor is out of range.",
+        ));
+    }
+    let mut entries = ordered_cards
+        .into_iter()
+        .skip(offset)
+        .take(page_size)
         .map(|(card, depth)| {
-            let payload = card_payload(&snapshot, &card.id)?;
-
-            Ok(json!({
-                "card": payload["card"].clone(),
-                "content": payload["content"].clone(),
-                "depth": depth,
-                "notes": payload["notes"].clone(),
-                "plainText": payload["plainText"].clone(),
-            }))
+            let mut payload = card_payload(&snapshot, card, args.format)?;
+            payload["depth"] = json!(depth);
+            Ok(payload)
         })
         .collect::<AppResult<Vec<_>>>()?;
-    let payload = json!({
-        "cardCount": entries.len(),
-        "entries": entries,
-        "rootCardId": root.id,
-    });
-
-    Ok(McpToolResponse {
-        result_json: serialize_result(&payload)?,
+    let mut response = McpToolResponse {
+        result_json: String::new(),
         scope: request.scope,
         snapshot: None,
-        summary: format!(
-            "Loaded subtree rooted at {} with {} card(s).",
-            root.id,
-            ordered_cards.len()
-        ),
+        summary: "Loaded tree page.".to_string(),
         tool_name: request.tool_name,
-    })
+    };
+    loop {
+        let next_offset = offset + entries.len();
+        let next_cursor = (next_offset < total).then(|| TreeCursor {
+            document_id: document_id.to_string(),
+            revision_id: revision_id.map(str::to_string),
+            card_id: card_id.map(str::to_string),
+            format: args.format,
+            offset: next_offset,
+        });
+        response.result_json = serialize_result(&json!({
+            "cardCount": total,
+            "entries": entries,
+            "rootCardId": card_id,
+            "revisionId": revision_id,
+            "nextCursor": next_cursor,
+        }))?;
+        match enforce_payload_limit(&response) {
+            Ok(()) => return Ok(response),
+            Err(error) if entries.len() <= 1 => return Err(error),
+            Err(_) => entries.truncate(entries.len() / 2),
+        }
+    }
 }
 
 fn mutate_card_text(
@@ -658,77 +697,58 @@ fn mutate_card_text(
     })
 }
 
-fn create_child(
+fn create_card(
     path: PathBuf,
     snapshot: DocumentSnapshot,
     request: McpToolRequest,
 ) -> AppResult<McpToolResponse> {
-    let parent = card_for_request(&snapshot, request.card_id.as_deref())?;
-    let parent_id = parent.id.clone();
-    let next_card_id = Uuid::new_v4().to_string();
-    let next_snapshot = create_child_snapshot(&snapshot, &parent_id, &next_card_id)?;
-    let _persisted_snapshot = save_and_reload(path, next_snapshot)?;
-    let result_json = serialize_result(&json!({
-        "cardId": next_card_id,
-        "parentCardId": parent_id,
-        "status": "created",
-    }))?;
-
+    let args: CreateCardArgs = parse_arguments(request.arguments_json)?;
+    let (parent_id, before_or_after) = match (args.placement, args.reference_card_id.as_deref()) {
+        (CreatePlacement::Root, None) => (None, None),
+        (CreatePlacement::Child, Some(id)) => {
+            (Some(card_for_request(&snapshot, Some(id))?.id.clone()), None)
+        }
+        (placement @ (CreatePlacement::Before | CreatePlacement::After), Some(id)) => {
+            let sibling = card_for_request(&snapshot, Some(id))?;
+            (sibling.parent_id.clone(), Some((sibling.id.as_str(), placement)))
+        }
+        _ => return Err(AppError::invalid_input(
+            "mcp_invalid_arguments",
+            "Root placement takes no referenceCardId. Child, before, and after require referenceCardId.",
+        )),
+    };
+    let card_id = Uuid::new_v4().to_string();
+    let mut next = editable_snapshot(&snapshot);
+    let mut siblings = next.cards.iter_mut().filter(|card| card.parent_id == parent_id)
+        .collect::<Vec<_>>();
+    siblings.sort_by(|left, right| left.order_index.cmp(&right.order_index).then(left.id.cmp(&right.id)));
+    let insertion_index = match before_or_after {
+        Some((sibling_id, placement)) => {
+            let index = siblings.iter().position(|card| card.id == sibling_id)
+                .ok_or_else(|| AppError::not_found("mcp_card_missing", "The reference card is missing."))?;
+            index + usize::from(matches!(placement, CreatePlacement::After))
+        }
+        None => siblings.len(),
+    };
+    for (index, card) in siblings.into_iter().enumerate() {
+        card.order_index = index + usize::from(index >= insertion_index);
+    }
+    next.cards.push(create_card_record(&snapshot, &card_id, parent_id.clone(), insertion_index));
+    next.contents.push(CardContentRecord {
+        card_id: card_id.clone(),
+        content_json: content_json_for_plain_text(args.text.as_deref().unwrap_or_default())?,
+    });
+    let saved = repository_result(DocumentRepository::save(path, next))?;
     Ok(McpToolResponse {
-        result_json,
+        result_json: serialize_result(&json!({
+            "cardId": card_id,
+            "parentCardId": parent_id,
+            "revisionId": saved.revision_id,
+            "status": "created",
+        }))?,
         scope: request.scope,
         snapshot: None,
-        summary: format!("Created child card {}.", next_card_id),
-        tool_name: request.tool_name,
-    })
-}
-
-fn create_sibling_before(
-    path: PathBuf,
-    snapshot: DocumentSnapshot,
-    request: McpToolRequest,
-) -> AppResult<McpToolResponse> {
-    let sibling = card_for_request(&snapshot, request.card_id.as_deref())?;
-    let sibling_id = sibling.id.clone();
-    let next_card_id = Uuid::new_v4().to_string();
-    let next_snapshot = create_sibling_snapshot(&snapshot, &sibling_id, &next_card_id, 0)?;
-    let _persisted_snapshot = save_and_reload(path, next_snapshot)?;
-    let result_json = serialize_result(&json!({
-        "cardId": next_card_id,
-        "siblingCardId": sibling_id,
-        "status": "created",
-    }))?;
-
-    Ok(McpToolResponse {
-        result_json,
-        scope: request.scope,
-        snapshot: None,
-        summary: format!("Created sibling card {}.", next_card_id),
-        tool_name: request.tool_name,
-    })
-}
-
-fn create_sibling_after(
-    path: PathBuf,
-    snapshot: DocumentSnapshot,
-    request: McpToolRequest,
-) -> AppResult<McpToolResponse> {
-    let sibling = card_for_request(&snapshot, request.card_id.as_deref())?;
-    let sibling_id = sibling.id.clone();
-    let next_card_id = Uuid::new_v4().to_string();
-    let next_snapshot = create_sibling_snapshot(&snapshot, &sibling_id, &next_card_id, 1)?;
-    let _persisted_snapshot = save_and_reload(path, next_snapshot)?;
-    let result_json = serialize_result(&json!({
-        "cardId": next_card_id,
-        "siblingCardId": sibling_id,
-        "status": "created",
-    }))?;
-
-    Ok(McpToolResponse {
-        result_json,
-        scope: request.scope,
-        snapshot: None,
-        summary: format!("Created sibling card {}.", next_card_id),
+        summary: format!("Created card {}.", card_id),
         tool_name: request.tool_name,
     })
 }
@@ -755,46 +775,7 @@ fn move_card(
         result_json,
         scope: request.scope,
         snapshot: None,
-        summary: format!(
-            "Moved card {} {} {}.",
-            card_id,
-            placement.as_str(),
-            target_card_id
-        ),
-        tool_name: request.tool_name,
-    })
-}
-
-fn wrap_level(
-    path: PathBuf,
-    snapshot: DocumentSnapshot,
-    request: McpToolRequest,
-) -> AppResult<McpToolResponse> {
-    let args: WrapLevelArgs = parse_arguments(request.arguments_json.clone())?;
-    let card_ids = if args.card_ids.is_empty() {
-        vec![request.card_id.clone().ok_or_else(|| {
-            AppError::invalid_input(
-                "mcp_card_ids_required",
-                "Wrap level requires a non-empty cardIds array.",
-            )
-        })?]
-    } else {
-        args.card_ids
-    };
-    let next_card_id = Uuid::new_v4().to_string();
-    let next_snapshot = wrap_cards_in_parent_snapshot(&snapshot, &card_ids, &next_card_id)?;
-    let _persisted_snapshot = save_and_reload(path, next_snapshot)?;
-    let result_json = serialize_result(&json!({
-        "cardId": next_card_id,
-        "wrappedCardIds": card_ids,
-        "status": "created",
-    }))?;
-
-    Ok(McpToolResponse {
-        result_json,
-        scope: request.scope,
-        snapshot: None,
-        summary: format!("Wrapped the current level in parent card {}.", next_card_id),
+        summary: format!("Moved card {}.", card_id),
         tool_name: request.tool_name,
     })
 }
@@ -834,20 +815,23 @@ fn parse_arguments<T: for<'de> Deserialize<'de>>(arguments_json: Option<String>)
 }
 
 fn move_target(args: MoveCardArgs) -> AppResult<(String, MovePlacement)> {
-    match (args.before_card_id, args.after_card_id) {
-        (Some(before_card_id), None) if !before_card_id.trim().is_empty() => {
+    match (args.before_card_id, args.after_card_id, args.parent_card_id) {
+        (Some(before_card_id), None, None) if !before_card_id.trim().is_empty() => {
             Ok((before_card_id, MovePlacement::Before))
         }
-        (None, Some(after_card_id)) if !after_card_id.trim().is_empty() => {
+        (None, Some(after_card_id), None) if !after_card_id.trim().is_empty() => {
             Ok((after_card_id, MovePlacement::After))
         }
-        (Some(_), Some(_)) => Err(AppError::invalid_input(
+        (None, None, Some(parent_card_id)) if !parent_card_id.trim().is_empty() => {
+            Ok((parent_card_id, MovePlacement::Child))
+        }
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => Err(AppError::invalid_input(
             "mcp_move_target_ambiguous",
-            "Move card requires either beforeCardId or afterCardId, not both.",
+            "Supply exactly one of beforeCardId, afterCardId, or parentCardId.",
         )),
         _ => Err(AppError::invalid_input(
             "mcp_move_target_required",
-            "Move card requires either beforeCardId or afterCardId.",
+            "Supply a non-empty beforeCardId, afterCardId, or parentCardId.",
         )),
     }
 }
@@ -882,110 +866,6 @@ fn create_card_record(
         parent_id,
         card_type: "card".to_string(),
     }
-}
-
-fn create_child_snapshot(
-    snapshot: &DocumentSnapshot,
-    parent_id: &str,
-    next_card_id: &str,
-) -> AppResult<DocumentSnapshot> {
-    let sibling_count = snapshot
-        .cards
-        .iter()
-        .filter(|card| card.parent_id.as_deref() == Some(parent_id))
-        .count();
-    let mut next_cards = snapshot.cards.clone();
-    next_cards.push(create_card_record(
-        snapshot,
-        next_card_id,
-        Some(parent_id.to_string()),
-        sibling_count,
-    ));
-    let mut next_contents = snapshot.contents.clone();
-    next_contents.push(CardContentRecord {
-        card_id: next_card_id.to_string(),
-        content_json: NEW_CARD_EDITOR_DOCUMENT.to_string(),
-    });
-
-    Ok(DocumentSnapshot {
-        cards: sort_cards(next_cards),
-        contents: sort_contents(next_contents),
-        notes: snapshot.notes.clone(),
-        manuscript: snapshot.manuscript.clone(),
-        revisions: snapshot.revisions.clone(),
-        summary: snapshot.summary.clone(),
-    })
-}
-
-fn create_sibling_snapshot(
-    snapshot: &DocumentSnapshot,
-    sibling_id: &str,
-    next_card_id: &str,
-    insertion_offset: usize,
-) -> AppResult<DocumentSnapshot> {
-    let sibling = snapshot
-        .cards
-        .iter()
-        .find(|card| card.id == sibling_id)
-        .ok_or_else(|| {
-            AppError::not_found(
-                "mcp_card_missing",
-                format!("No card exists with id {}.", sibling_id),
-            )
-        })?;
-    let parent_id = sibling.parent_id.clone();
-    let mut sibling_group = snapshot
-        .cards
-        .iter()
-        .filter(|card| card.parent_id == parent_id)
-        .cloned()
-        .collect::<Vec<_>>();
-    sibling_group.sort_by(|left, right| {
-        left.order_index
-            .cmp(&right.order_index)
-            .then(left.id.cmp(&right.id))
-    });
-    let insertion_index = sibling_group
-        .iter()
-        .position(|card| card.id == sibling_id)
-        .ok_or_else(|| {
-            AppError::not_found(
-                "mcp_card_missing",
-                format!("No card exists with id {}.", sibling_id),
-            )
-        })?
-        + insertion_offset;
-    sibling_group.insert(
-        insertion_index,
-        create_card_record(snapshot, next_card_id, parent_id.clone(), insertion_index),
-    );
-
-    for (index, card) in sibling_group.iter_mut().enumerate() {
-        card.order_index = index;
-    }
-
-    let mut next_cards = snapshot
-        .cards
-        .iter()
-        .filter(|card| card.parent_id != parent_id)
-        .cloned()
-        .collect::<Vec<_>>();
-    next_cards.extend(sibling_group);
-
-    let mut next_contents = snapshot.contents.clone();
-    next_contents.push(CardContentRecord {
-        card_id: next_card_id.to_string(),
-        content_json: NEW_CARD_EDITOR_DOCUMENT.to_string(),
-    });
-
-    Ok(DocumentSnapshot {
-        cards: sort_cards(next_cards),
-        contents: sort_contents(next_contents),
-        notes: snapshot.notes.clone(),
-        manuscript: snapshot.manuscript.clone(),
-        revisions: snapshot.revisions.clone(),
-        summary: snapshot.summary.clone(),
-    })
 }
 
 fn move_card_snapshot(
@@ -1033,7 +913,10 @@ fn move_card_snapshot(
     }
 
     let old_parent_id = moving_card.parent_id.clone();
-    let next_parent_id = target_card.parent_id.clone();
+    let next_parent_id = match placement {
+        MovePlacement::Child => Some(target_card.id),
+        MovePlacement::Before | MovePlacement::After => target_card.parent_id,
+    };
     let mut remaining_cards = snapshot
         .cards
         .iter()
@@ -1053,18 +936,20 @@ fn move_card_snapshot(
             .cmp(&right.order_index)
             .then(left.id.cmp(&right.id))
     });
-    let target_index = target_sibling_group
-        .iter()
-        .position(|card| card.id == target_card_id)
-        .ok_or_else(|| {
-            AppError::not_found(
-                "mcp_card_missing",
-                format!("No card exists with id {}.", target_card_id),
-            )
-        })?;
     let insertion_index = match placement {
-        MovePlacement::Before => target_index,
-        MovePlacement::After => target_index + 1,
+        MovePlacement::Child => target_sibling_group.len(),
+        MovePlacement::Before | MovePlacement::After => {
+            let target_index = target_sibling_group
+                .iter()
+                .position(|card| card.id == target_card_id)
+                .ok_or_else(|| {
+                    AppError::not_found(
+                        "mcp_card_missing",
+                        format!("No card exists with id {}.", target_card_id),
+                    )
+                })?;
+            target_index + usize::from(matches!(placement, MovePlacement::After))
+        }
     };
     let mut next_card = moving_card;
     next_card.parent_id = next_parent_id.clone();
@@ -1084,169 +969,6 @@ fn move_card_snapshot(
     Ok(DocumentSnapshot {
         cards: sort_cards(next_cards),
         contents: snapshot.contents.clone(),
-        notes: snapshot.notes.clone(),
-        manuscript: snapshot.manuscript.clone(),
-        revisions: snapshot.revisions.clone(),
-        summary: snapshot.summary.clone(),
-    })
-}
-
-fn wrap_cards_in_parent_snapshot(
-    snapshot: &DocumentSnapshot,
-    card_ids: &[String],
-    next_parent_id: &str,
-) -> AppResult<DocumentSnapshot> {
-    if card_ids.is_empty() {
-        return Err(AppError::invalid_input(
-            "mcp_card_ids_required",
-            "Wrap level requires at least one card id.",
-        ));
-    }
-    let selected_id_set = card_ids
-        .iter()
-        .cloned()
-        .collect::<std::collections::HashSet<_>>();
-
-    if selected_id_set.len() != card_ids.len() {
-        return Err(AppError::invalid_input(
-            "mcp_card_ids_must_be_unique",
-            "Wrapped card ids must be unique.",
-        ));
-    }
-
-    let selected_cards = card_ids
-        .iter()
-        .map(|card_id| {
-            snapshot
-                .cards
-                .iter()
-                .find(|candidate| candidate.id == *card_id)
-                .cloned()
-                .ok_or_else(|| {
-                    AppError::not_found(
-                        "mcp_card_missing",
-                        format!("No card exists with id {}.", card_id),
-                    )
-                })
-        })
-        .collect::<AppResult<Vec<_>>>()?;
-    let parent_id = selected_cards[0].parent_id.clone();
-
-    if selected_cards
-        .iter()
-        .any(|candidate| candidate.parent_id != parent_id)
-    {
-        return Err(AppError::invalid_input(
-            "mcp_cards_must_share_parent",
-            "Wrapped cards must be in the same sibling group.",
-        ));
-    }
-
-    let mut sibling_group = snapshot
-        .cards
-        .iter()
-        .filter(|candidate| candidate.parent_id == parent_id)
-        .cloned()
-        .collect::<Vec<_>>();
-    sibling_group.sort_by(|left, right| {
-        left.order_index
-            .cmp(&right.order_index)
-            .then(left.id.cmp(&right.id))
-    });
-    let selected_indexes = sibling_group
-        .iter()
-        .enumerate()
-        .filter_map(|(index, candidate)| {
-            if selected_id_set.contains(&candidate.id) {
-                Some(index)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-
-    if selected_indexes.is_empty() {
-        return Err(AppError::invalid_input(
-            "mcp_card_ids_required",
-            "Wrap level requires at least one card id.",
-        ));
-    }
-
-    let first_selected_index = *selected_indexes
-        .first()
-        .expect("selected indexes is not empty");
-    let last_selected_index = *selected_indexes
-        .last()
-        .expect("selected indexes is not empty");
-
-    if selected_indexes.len() != last_selected_index - first_selected_index + 1 {
-        return Err(AppError::invalid_input(
-            "mcp_cards_must_be_contiguous",
-            "Wrapped cards must be contiguous siblings.",
-        ));
-    }
-
-    let next_parent = create_card_record(
-        snapshot,
-        next_parent_id,
-        parent_id.clone(),
-        first_selected_index,
-    );
-    let wrapped_children = sibling_group[first_selected_index..=last_selected_index]
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| {
-            let mut wrapped = candidate.clone();
-            wrapped.order_index = index;
-            wrapped.parent_id = Some(next_parent_id.to_string());
-            wrapped
-        })
-        .collect::<Vec<_>>();
-    let next_sibling_group = sibling_group
-        .into_iter()
-        .filter(|candidate| !selected_id_set.contains(&candidate.id))
-        .enumerate()
-        .flat_map(|(index, mut candidate)| {
-            if index == first_selected_index {
-                candidate.order_index = index + 1;
-                vec![next_parent.clone(), candidate]
-            } else {
-                candidate.order_index = if index < first_selected_index {
-                    index
-                } else {
-                    index + 1
-                };
-                vec![candidate]
-            }
-        })
-        .collect::<Vec<_>>();
-    let next_sibling_group = if first_selected_index >= next_sibling_group.len() {
-        let mut group = next_sibling_group;
-        group.push(next_parent);
-        group
-    } else {
-        next_sibling_group
-    };
-
-    let mut next_cards = snapshot
-        .cards
-        .iter()
-        .filter(|candidate| candidate.parent_id != parent_id)
-        .filter(|candidate| !selected_id_set.contains(&candidate.id))
-        .cloned()
-        .collect::<Vec<_>>();
-    next_cards.extend(next_sibling_group);
-    next_cards.extend(wrapped_children);
-
-    let mut next_contents = snapshot.contents.clone();
-    next_contents.push(CardContentRecord {
-        card_id: next_parent_id.to_string(),
-        content_json: NEW_CARD_EDITOR_DOCUMENT.to_string(),
-    });
-
-    Ok(DocumentSnapshot {
-        cards: sort_cards(next_cards),
-        contents: sort_contents(next_contents),
         notes: snapshot.notes.clone(),
         manuscript: snapshot.manuscript.clone(),
         revisions: snapshot.revisions.clone(),
@@ -1384,29 +1106,18 @@ fn scoped_request_fields(
             "card",
             Some(extract_required_argument_string(arguments, "cardId")?),
         )),
-        TOOL_GET_SUBTREE => Ok((
+        TOOL_GET_TREE => Ok((
             "subtree",
             arguments
                 .contains_key("cardId")
                 .then(|| extract_required_argument_string(arguments, "cardId"))
                 .transpose()?,
         )),
-        TOOL_CREATE_CHILD => Ok((
-            "card",
-            Some(extract_required_argument_string(arguments, "parentCardId")?),
-        )),
-        TOOL_CREATE_SIBLING_BEFORE | TOOL_CREATE_SIBLING_AFTER => Ok((
-            "card",
-            Some(extract_required_argument_string(
-                arguments,
-                "siblingCardId",
-            )?),
-        )),
+        TOOL_CREATE_CARD => Ok(("card", None)),
         TOOL_MOVE_CARD => Ok((
             "card",
             Some(extract_required_argument_string(arguments, "cardId")?),
         )),
-        TOOL_WRAP_LEVEL_IN_PARENT => Ok(("card", None)),
         TOOL_DELETE_CARD => Ok((
             "card",
             Some(extract_required_argument_string(arguments, "cardId")?),
@@ -1486,51 +1197,6 @@ fn ordered_child_ids(snapshot: &DocumentSnapshot, parent_id: &str) -> Vec<String
         .collect::<Vec<_>>()
 }
 
-fn tree_depth_counts(snapshot: &DocumentSnapshot) -> Vec<usize> {
-    let mut counts = Vec::new();
-    let roots = sorted_cards_for_parent(&snapshot.cards, None);
-    let mut stack = roots
-        .into_iter()
-        .rev()
-        .map(|card| (card.id.clone(), 0_usize))
-        .collect::<Vec<_>>();
-
-    while let Some((card_id, depth)) = stack.pop() {
-        if counts.len() <= depth {
-            counts.resize(depth + 1, 0);
-        }
-
-        counts[depth] += 1;
-
-        for child in sorted_cards_for_parent(&snapshot.cards, Some(card_id.as_str()))
-            .into_iter()
-            .rev()
-        {
-            stack.push((child.id.clone(), depth + 1));
-        }
-    }
-
-    counts
-}
-
-fn sorted_cards_for_parent<'a>(
-    cards: &'a [crate::storage::CardRecord],
-    parent_id: Option<&str>,
-) -> Vec<&'a crate::storage::CardRecord> {
-    let mut children = cards
-        .iter()
-        .filter(|card| card.parent_id.as_deref() == parent_id)
-        .collect::<Vec<_>>();
-
-    children.sort_by(|left, right| {
-        left.order_index
-            .cmp(&right.order_index)
-            .then(left.id.cmp(&right.id))
-    });
-
-    children
-}
-
 fn reindex_cards_for_parent(cards: &mut [crate::storage::CardRecord], parent_id: Option<&str>) {
     let mut sibling_indexes = cards
         .iter()
@@ -1589,17 +1255,12 @@ fn card_for_request<'a>(
         })
 }
 
-fn card_payload(snapshot: &DocumentSnapshot, card_id: &str) -> AppResult<Value> {
-    let card = snapshot
-        .cards
-        .iter()
-        .find(|candidate| candidate.id == card_id)
-        .ok_or_else(|| {
-            AppError::not_found(
-                "mcp_card_missing",
-                format!("No card exists with id {}.", card_id),
-            )
-        })?;
+fn card_payload(
+    snapshot: &DocumentSnapshot,
+    card: &crate::storage::CardRecord,
+    format: ReadFormat,
+) -> AppResult<Value> {
+    let card_id = card.id.as_str();
     let content_record = snapshot
         .contents
         .iter()
@@ -1610,13 +1271,33 @@ fn card_payload(snapshot: &DocumentSnapshot, card_id: &str) -> AppResult<Value> 
     let content_value = parse_content_json(content_json)?;
     let child_card_ids = ordered_child_ids(snapshot, card_id);
 
-    Ok(json!({
+    let notes = snapshot.notes.iter().filter(|note| note.owner_id == card_id);
+    let notes = if format == ReadFormat::RichJson {
+        json!(notes.collect::<Vec<_>>())
+    } else {
+        json!(notes
+            .map(|note| {
+                let content = parse_content_json(&note.content_json)?;
+                Ok(json!({
+                    "id": note.id,
+                    "ownerId": note.owner_id,
+                    "anchor": note.anchor,
+                    "plainText": collect_text(&content).trim(),
+                }))
+            })
+            .collect::<AppResult<Vec<_>>>()?)
+    };
+    let mut payload = json!({
         "card": card,
         "childCardIds": child_card_ids,
-        "notes": snapshot.notes.iter().filter(|note| note.owner_id == card_id).collect::<Vec<_>>(),
-        "content": content_value,
-        "plainText": collect_text(&content_value).trim().to_string(),
-    }))
+        "notes": notes,
+    });
+    if format == ReadFormat::RichJson {
+        payload["content"] = content_value;
+    } else {
+        payload["plainText"] = json!(collect_text(&content_value).trim());
+    }
+    Ok(payload)
 }
 
 fn parse_content_json(content_json: &str) -> AppResult<Value> {
@@ -1629,7 +1310,7 @@ fn parse_content_json(content_json: &str) -> AppResult<Value> {
     })
 }
 
-fn subtree_cards<'a>(
+fn cards_in_tree_order<'a>(
     snapshot: &'a DocumentSnapshot,
     root: Option<&'a crate::storage::CardRecord>,
 ) -> Vec<(&'a crate::storage::CardRecord, usize)> {
@@ -1921,14 +1602,14 @@ mod tests {
     }
 
     #[test]
-    fn desktop_subtree_request_without_card_id_ignores_legacy_active_card() {
+    fn desktop_tree_request_without_card_id_ignores_legacy_active_card() {
         let path = temp_document_path("desktop-tree");
         DocumentRepository::create(path.clone()).unwrap();
 
         let (_, normalized) = external_style_request(McpToolRequest {
-            arguments_json: Some(json!({"documentPath": path}).to_string()),
+            arguments_json: Some(json!({"documentPath": path, "format": "plainText"}).to_string()),
             card_id: Some("legacy-active-card".to_string()),
-            ..request(TOOL_GET_SUBTREE)
+            ..request(TOOL_GET_TREE)
         })
         .unwrap()
         .unwrap();
@@ -1936,12 +1617,13 @@ mod tests {
         let payload: Value = serde_json::from_str(&response.result_json).unwrap();
         assert_eq!(payload["cardCount"], 1);
         assert!(payload["entries"][0]["card"]["id"].is_string());
+        assert_eq!(payload["entries"][0]["plainText"], "");
         assert!(payload["entries"][0].get("content").is_none());
         fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn get_subtree_returns_cards_in_tree_order() {
+    fn get_tree_returns_cards_in_tree_order() {
         let path = temp_document_path("subtree");
         DocumentRepository::create(path.clone()).expect("document should create");
         let snapshot = DocumentRepository::load(path.clone()).expect("snapshot should load");
@@ -2015,7 +1697,8 @@ mod tests {
             McpToolRequest {
                 card_id: Some(root_card.id.clone()),
                 scope: "subtree".to_string(),
-                ..request(TOOL_GET_SUBTREE)
+                arguments_json: Some(json!({"format": "plainText"}).to_string()),
+                ..request(TOOL_GET_TREE)
             },
         )
         .expect("subtree tool should succeed");
@@ -2178,6 +1861,7 @@ mod tests {
             McpToolRequest {
                 card_id: Some(root_card.id),
                 scope: "card".to_string(),
+                arguments_json: Some(json!({"format": "plainText"}).to_string()),
                 ..request(TOOL_GET_CARD)
             },
         )
@@ -2287,10 +1971,8 @@ mod tests {
         let response = invoke_mcp_tool_inner(
             path.clone(),
             McpToolRequest {
-                arguments_json: Some("{}".to_string()),
-                card_id: Some(root_card.id.clone()),
-                scope: "card".to_string(),
-                tool_name: TOOL_CREATE_CHILD.to_string(),
+                arguments_json: Some(json!({"placement": "child", "referenceCardId": root_card.id}).to_string()),
+                ..request(TOOL_CREATE_CARD)
             },
         )
         .expect("create child should succeed");
@@ -2327,20 +2009,18 @@ mod tests {
             .find(|card| card.parent_id.is_none())
             .expect("root card should exist")
             .clone();
-        let first_child_id = Uuid::new_v4().to_string();
-        let next_snapshot = create_child_snapshot(&snapshot, &root_card.id, &first_child_id)
-            .expect("child should create");
-
-        DocumentRepository::save(path.clone(), editable_snapshot(&next_snapshot))
-            .expect("snapshot should save");
+        let child = invoke_mcp_tool_inner(path.clone(), McpToolRequest {
+            arguments_json: Some(json!({"placement": "child", "referenceCardId": root_card.id}).to_string()),
+            ..request(TOOL_CREATE_CARD)
+        }).unwrap();
+        let child: Value = serde_json::from_str(&child.result_json).unwrap();
+        let first_child_id = child["cardId"].as_str().unwrap().to_string();
 
         let response = invoke_mcp_tool_inner(
             path.clone(),
             McpToolRequest {
-                card_id: Some(first_child_id.clone()),
-                scope: "card".to_string(),
-                tool_name: TOOL_CREATE_SIBLING_BEFORE.to_string(),
-                arguments_json: Some("{}".to_string()),
+                arguments_json: Some(json!({"placement": "before", "referenceCardId": first_child_id}).to_string()),
+                ..request(TOOL_CREATE_CARD)
             },
         )
         .expect("sibling before should succeed");
@@ -2544,116 +2224,6 @@ mod tests {
     }
 
     #[test]
-    fn wrap_level_wraps_contiguous_sibling_ids_in_a_new_parent() {
-        let path = temp_document_path("wrap-list");
-        DocumentRepository::create(path.clone()).expect("document should create");
-        let snapshot = DocumentRepository::load(path.clone()).expect("snapshot should load");
-        let root_card = snapshot
-            .cards
-            .iter()
-            .find(|card| card.parent_id.is_none())
-            .expect("root card should exist")
-            .clone();
-        let child_a_id = Uuid::new_v4().to_string();
-        let child_b_id = Uuid::new_v4().to_string();
-        let child_c_id = Uuid::new_v4().to_string();
-        let next_snapshot = DocumentSnapshot {
-            cards: vec![
-                root_card.clone(),
-                crate::storage::CardRecord {
-                    document_id: snapshot.summary.document_id.clone(),
-                    id: child_a_id.clone(),
-                    order_index: 0,
-                    parent_id: Some(root_card.id.clone()),
-                    card_type: "card".to_string(),
-                },
-                crate::storage::CardRecord {
-                    document_id: snapshot.summary.document_id.clone(),
-                    id: child_b_id.clone(),
-                    order_index: 1,
-                    parent_id: Some(root_card.id.clone()),
-                    card_type: "card".to_string(),
-                },
-                crate::storage::CardRecord {
-                    document_id: snapshot.summary.document_id.clone(),
-                    id: child_c_id.clone(),
-                    order_index: 2,
-                    parent_id: Some(root_card.id.clone()),
-                    card_type: "card".to_string(),
-                },
-            ],
-            contents: vec![
-                CardContentRecord {
-                    card_id: root_card.id.clone(),
-                    content_json: content_json_for_plain_text("Root")
-                        .expect("content should serialize"),
-                },
-                CardContentRecord {
-                    card_id: child_a_id.clone(),
-                    content_json: content_json_for_plain_text("Child A")
-                        .expect("content should serialize"),
-                },
-                CardContentRecord {
-                    card_id: child_b_id.clone(),
-                    content_json: content_json_for_plain_text("Child B")
-                        .expect("content should serialize"),
-                },
-                CardContentRecord {
-                    card_id: child_c_id.clone(),
-                    content_json: content_json_for_plain_text("Child C")
-                        .expect("content should serialize"),
-                },
-            ],
-            notes: snapshot.notes.clone(),
-        manuscript: snapshot.manuscript.clone(),
-            revisions: snapshot.revisions.clone(),
-            summary: snapshot.summary.clone(),
-        };
-
-        DocumentRepository::save(path.clone(), editable_snapshot(&next_snapshot))
-            .expect("snapshot should save");
-
-        let response = invoke_mcp_tool_inner(
-            path.clone(),
-            McpToolRequest {
-                arguments_json: Some(json!({ "cardIds": [child_a_id, child_b_id] }).to_string()),
-                card_id: None,
-                scope: "card".to_string(),
-                tool_name: TOOL_WRAP_LEVEL_IN_PARENT.to_string(),
-            },
-        )
-        .expect("wrap should succeed");
-        let payload: Value =
-            serde_json::from_str(&response.result_json).expect("payload should be valid json");
-        let parent_id = payload["cardId"].as_str().expect("parent id should exist");
-        let persisted_snapshot =
-            DocumentRepository::load(path.clone()).expect("snapshot should reload");
-        let root_children = ordered_child_ids(&persisted_snapshot, &root_card.id);
-        let wrapped_children = ordered_child_ids(&persisted_snapshot, parent_id);
-
-        assert!(response.snapshot.is_none());
-        assert_eq!(root_children, vec![parent_id.to_string(), child_c_id]);
-        assert_eq!(
-            wrapped_children,
-            vec![
-                payload["wrappedCardIds"][0].as_str().unwrap().to_string(),
-                payload["wrappedCardIds"][1].as_str().unwrap().to_string(),
-            ]
-        );
-        assert_eq!(
-            persisted_snapshot
-                .contents
-                .iter()
-                .find(|content| content.card_id == parent_id)
-                .expect("parent content should exist")
-                .content_json,
-            NEW_CARD_EDITOR_DOCUMENT
-        );
-
-        fs::remove_file(path).expect("temp file should be removable");
-    }
-
-    #[test]
     fn oversized_payloads_fail_with_a_structured_error() {
         let path = temp_document_path("payload-limit");
         DocumentRepository::create(path.clone()).expect("document should create");
@@ -2677,18 +2247,26 @@ mod tests {
         DocumentRepository::save(path.clone(), editable_snapshot(&next_snapshot))
             .expect("snapshot should save");
 
-        let error = invoke_mcp_tool_inner(
-            path.clone(),
-            McpToolRequest {
-                card_id: Some(root_card.id),
-                scope: "card".to_string(),
-                tool_name: TOOL_GET_CARD.to_string(),
-                arguments_json: None,
-            },
-        )
-        .expect_err("tool should reject oversized payloads");
-
-        assert_eq!(error.to_payload().code, "mcp_payload_too_large");
+        for (tool_name, card_id) in [
+            (TOOL_GET_CARD, Some(root_card.id.clone())),
+            (TOOL_GET_TREE, Some(root_card.id.clone())),
+            (TOOL_GET_TREE, None),
+        ] {
+            let error = invoke_mcp_tool_inner(
+                path.clone(),
+                McpToolRequest {
+                    card_id,
+                    arguments_json: Some(json!({"format": "plainText"}).to_string()),
+                    ..request(tool_name)
+                },
+            )
+            .expect_err("tool should reject oversized payloads");
+            assert_eq!(error.to_payload().code, "mcp_payload_too_large");
+        }
+        let metadata = invoke_mcp_tool_inner(path.clone(), request(TOOL_GET_DOCUMENT))
+            .expect("the lightweight tree should fit");
+        let payload: Value = serde_json::from_str(&metadata.result_json).unwrap();
+        assert_eq!(payload["tree"][0]["cardId"], root_card.id);
 
         fs::remove_file(path).expect("temp file should be removable");
     }

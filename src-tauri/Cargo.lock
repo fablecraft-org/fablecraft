@@ -771,13 +771,17 @@ dependencies = [
 
 [[package]]
 name = "fablecraft"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "iana-time-zone",
+ "libc",
  "objc2-foundation",
+ "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "serde_with",
@@ -795,6 +799,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

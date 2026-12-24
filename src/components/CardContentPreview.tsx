@@ -1,3 +1,4 @@
+import { showPreview } from "../lib/linkPreview";
 import { Fragment, type ReactNode } from "react";
 import { contentText } from "../domain/document/content";
 import { openWebLink, webLinkHref } from "../lib/webLinks";
@@ -84,7 +85,10 @@ function applyMarks(content: ReactNode, marks: PreviewMark[], anchors: AnchorPre
     if (mark.type === "link") {
       const href = webLinkHref(mark.attrs?.href);
       if (href) {
-        return <a className="fc-web-link" href={href} key={`link-${index}`}
+        const preview = typeof mark.attrs?.preview === "string" ? mark.attrs.preview : undefined;
+        return <a data-preview={preview} key={preview ?? `link-${index}`}
+          ref={(anchor) => { if (anchor && preview) showPreview(anchor, preview); }}
+          className="fc-web-link" href={href}
           target="_blank" rel="noopener noreferrer"
           onClick={(event) => {
             event.preventDefault();
@@ -92,7 +96,7 @@ function applyMarks(content: ReactNode, marks: PreviewMark[], anchors: AnchorPre
             openWebLink(href);
           }}
           onDoubleClick={(event) => event.stopPropagation()}>
-          {wrappedContent}
+          {preview ? <span>{wrappedContent}</span> : wrappedContent}
         </a>;
       }
     }

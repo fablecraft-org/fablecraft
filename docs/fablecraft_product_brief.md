@@ -286,7 +286,9 @@ Card note shortcuts and their focus rules are specified in §2.8.
 - When Enter completes a blank-paragraph divide within a card, move all content below the divide into the new sibling below, preserve its formatting, and keep editing with the cursor at the start of that lower section.
 - Tab+Enter → split at line
 - markdown shortcuts render into rich text, including visible headings and lists
-- Pasting a single HTTP or HTTPS URL over selected card or note prose makes the selection a hyperlink and keeps its wording and formatting. Typing after a web link resumes ordinary prose. Clicking a web link in an editor or preview opens it in the default browser on desktop or in a new tab in the web demo. Links underline on hover or keyboard focus in both views.
+- Pasting a single HTTP or HTTPS URL over selected card, note or manuscript prose makes the selection a hyperlink and keeps its wording and formatting. Typing after a web link resumes ordinary prose. Clicking a web link in an editor or preview opens it in the default browser on desktop or in a new tab in the web demo. Links underline on hover or keyboard focus in both views.
+- Paste a single HTTP(S) URL into an empty paragraph in a card, note or Manuscript. It stays a clickable URL until plain Enter turns it into a compact clickable panel and starts a fresh paragraph. Editing the line or moving the caret cancels conversion. Inline pastes keep the URL visible, and pastes over selected words keep those words.
+- On desktop, confirming a panel requests the page and its advertised thumbnail directly. Show the available image, title and description with the URL. Missing data, offline use and the web demo still give a working URL. Reopening a document uses locally cached preview details.
 - leaving a card removes any trailing empty line from that card
 - unselected cards preserve that rich structure in preview mode
 
@@ -635,14 +637,15 @@ New document from tree:
 - read tools: open documents, document, card, subtree, manuscript
 - local Claude-compatible stdio MCP server is available for external tool use
 - The installed Mac app supplies the Codex and Claude Desktop connector with each app update. On launch it repairs integrations registered against the former development build path and prompts the user to restart affected clients. New integrations remain opt-in. The command palette offers Repair for other mismatched commands. A connector that encounters a newer document format reports its version and gives reconnection and update guidance.
-- mutation tools: set card text, create child, create sibling before, create sibling after, move card before/after another card, wrap level from a card-id list, delete card, edit manuscript
-- desktop app writes a local open-document session file so external MCP clients can discover active `.fable` paths; the response may include multiple paths for multiple app instances or future tab/window surfaces
-- `get_document` includes `rootCardIds` with every top-level card ID in workspace order and structural tree depth counts, for example `[1, 4, 7, 32]` for card counts by depth from root outward.
-- `get_subtree` without `cardId` returns the whole card tree as IDs, parent IDs, and depths in depth-first workspace order. With a `cardId`, it returns that card and its descendants with content and notes.
+- mutation tools: set card text, create card with explicit placement and optional initial text, move card before/after another card, delete card, edit manuscript
+- `move_card` also accepts a destination parent ID to append the moved card and its descendants under that parent, including when it has no children.
+- desktop app writes a local open-document session file so external MCP clients can discover active `.fable` paths. Discovery lists each path once, most recently advertised first, and filters sessions for exited processes. Document reads use the explicit file path.
+- `get_document` includes the whole `tree` as card IDs, parent IDs, and depths in depth-first workspace order, plus structural tree depth counts.
+- `get_tree` walks the whole tree or the branch starting at `cardId` in depth-first pages. Its continuation cursor belongs to the saved revision, scope, and format. Card metadata and ordered child IDs accompany either text format.
 - `get_document` includes the saved revision and manuscript word and character counts. An absent manuscript has null metadata. Word counts use whitespace-separated text and character counts use UTF-16 code units.
-- `get_manuscript` can read plain text by an inclusive start and exclusive end character offset. Each page provides the editor ranges for its text blocks and the passage links touching them. Clients can pin reads to the saved revision and use the continuation offset for large ranges. Omitting the range reads the full rich manuscript.
+- `get_tree`, `get_card`, and `get_manuscript` require a `format` of `plainText` or `richJson`. Plain manuscript reads support inclusive start and exclusive end offsets, which default to the whole manuscript, and provide passage links and a continuation offset. Rich manuscript reads fetch the full editor document.
 - `edit_manuscript` can insert, replace, or delete text within one text block using the same character offsets and the revision from a read. Edits preserve formatting outside the edited range and use the manuscript passage-link mapping rules. Rich-text edits use editor positions and rich nodes.
-- `get_card` includes ordered direct child card ids when present
+- `get_card` includes ordered direct child card IDs with the requested text format for the card and its notes.
 - external MCP writes should appear in the open document without manually reopening it
 - `set_card_text` converts Markdown heading lines such as `# Title`, `## Section`, and `### Beat` into rendered card headings while leaving other Markdown syntax as ordinary text
 - MCP tools do not expose layer ids or layer operations

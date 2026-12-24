@@ -8,14 +8,11 @@ const TOOL_GET_DOCUMENT: &str = "fablecraft_get_document";
 const TOOL_GET_MANUSCRIPT: &str = "fablecraft_get_manuscript";
 const TOOL_EDIT_MANUSCRIPT: &str = "fablecraft_edit_manuscript";
 const TOOL_GET_CARD: &str = "fablecraft_get_card";
-const TOOL_GET_SUBTREE: &str = "fablecraft_get_subtree";
+const TOOL_GET_TREE: &str = "fablecraft_get_tree";
 const TOOL_SET_CARD_TEXT: &str = "fablecraft_set_card_text";
-const TOOL_CREATE_CHILD: &str = "fablecraft_create_child";
-const TOOL_CREATE_SIBLING_AFTER: &str = "fablecraft_create_sibling_after";
-const TOOL_WRAP_LEVEL_IN_PARENT: &str = "fablecraft_wrap_level_in_parent";
+const TOOL_CREATE_CARD: &str = "fablecraft_create_card";
 const TOOL_DELETE_CARD: &str = "fablecraft_delete_card";
 const TOOL_GET_OPEN_DOCUMENTS: &str = "fablecraft_get_open_documents";
-const TOOL_CREATE_SIBLING_BEFORE: &str = "fablecraft_create_sibling_before";
 const TOOL_MOVE_CARD: &str = "fablecraft_move_card";
 
 fn main() {
@@ -201,23 +198,15 @@ fn scoped_request_fields(
         TOOL_GET_CARD | TOOL_SET_CARD_TEXT => {
             Ok(("card", Some(extract_required_string(arguments, "cardId")?)))
         }
-        TOOL_GET_SUBTREE => Ok((
+        TOOL_GET_TREE => Ok((
             "subtree",
             arguments
                 .contains_key("cardId")
                 .then(|| extract_required_string(arguments, "cardId"))
                 .transpose()?,
         )),
-        TOOL_CREATE_CHILD => Ok((
-            "card",
-            Some(extract_required_string(arguments, "parentCardId")?),
-        )),
-        TOOL_CREATE_SIBLING_BEFORE | TOOL_CREATE_SIBLING_AFTER => Ok((
-            "card",
-            Some(extract_required_string(arguments, "siblingCardId")?),
-        )),
+        TOOL_CREATE_CARD => Ok(("card", None)),
         TOOL_MOVE_CARD => Ok(("card", Some(extract_required_string(arguments, "cardId")?))),
-        TOOL_WRAP_LEVEL_IN_PARENT => Ok(("card", None)),
         TOOL_DELETE_CARD => Ok(("card", Some(extract_required_string(arguments, "cardId")?))),
         _ => Err(format!("Tool \"{name}\" is not registered.")),
     }
@@ -243,7 +232,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             TOOL_GET_DOCUMENT,
-            "Read document metadata, including rootCardIds (all top-level cards in order), the revision ID, and manuscript word and character counts. Pass each root ID to get_subtree to read the whole tree.",
+            "Read document metadata and a lightweight map of every card ID, parent ID, and depth in tree order.",
             object_schema(
                 &[(
                     "documentPath",
@@ -254,15 +243,16 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             TOOL_GET_MANUSCRIPT,
-            "Read a half-open UTF-16 plain-text range with passage links and editor positions. Use nextStartChar to continue and revisionId to detect changes. Omit the range for the full rich-text manuscript.",
+            "Read the manuscript in plainText or richJson format. Plain text supports UTF-16 ranges and pagination. Rich JSON reads the full manuscript.",
             object_schema(
                 &[
                     ("documentPath", path_schema("Absolute path to a .fable document.")),
+                    ("format", read_format_schema()),
                     ("revisionId", string_schema("Optional revision from get_document or a previous read.")),
-                    ("startChar", offset_schema("Inclusive plain-text offset.")),
-                    ("endChar", offset_schema("Exclusive plain-text offset.")),
+                    ("startChar", offset_schema("Inclusive plain-text offset. Defaults to zero.")),
+                    ("endChar", offset_schema("Exclusive plain-text offset. Defaults to the manuscript length.")),
                 ],
-                &["documentPath"],
+                &["documentPath", "format"],
             ),
         ),
         tool(
@@ -272,30 +262,28 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             TOOL_GET_CARD,
-            "Read one card.",
+            "Read one card and its notes in plainText or richJson format.",
             object_schema(
                 &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    ("cardId", string_schema("Card id to read.")),
+                    ("documentPath", path_schema("Absolute path to a .fable document.")),
+                    ("cardId", string_schema("Card ID to read.")),
+                    ("format", read_format_schema()),
                 ],
-                &["documentPath", "cardId"],
+                &["documentPath", "cardId", "format"],
             ),
         ),
         tool(
-            TOOL_GET_SUBTREE,
-            "Omit cardId to list all card IDs, parent IDs, and depths in tree order. Supply cardId to read that card and its descendants with content.",
+            TOOL_GET_TREE,
+            "Read a page of cards and notes in plainText or richJson format. Omit cardId for the whole tree and pass nextCursor back to continue in the same scope and format.",
             object_schema(
                 &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    ("cardId", string_schema("Root card ID for a subtree with content. Omit for the entire tree structure.")),
+                    ("documentPath", path_schema("Absolute path to a .fable document.")),
+                    ("cardId", string_schema("Optional starting card ID. Omit to read the whole tree.")),
+                    ("format", read_format_schema()),
+                    ("pageSize", json!({"type": "integer", "minimum": 1, "maximum": 100, "default": 50})),
+                    ("cursor", json!({"type": "object", "description": "The unmodified nextCursor object from the previous page."})),
                 ],
-                &["documentPath"],
+                &["documentPath", "format"],
             ),
         ),
         tool(
@@ -319,50 +307,21 @@ fn tool_definitions() -> Vec<Value> {
             ),
         ),
         tool(
-            TOOL_CREATE_CHILD,
-            "Create an empty child card beneath the given parent card.",
+            TOOL_CREATE_CARD,
+            "Create a root, child, or sibling card with optional initial text. Child appends under referenceCardId. Before and after place beside referenceCardId. Root appends at the top level and takes no referenceCardId.",
             object_schema(
                 &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    ("parentCardId", string_schema("Parent card id.")),
+                    ("documentPath", path_schema("Absolute path to a .fable document.")),
+                    ("placement", json!({"type": "string", "enum": ["root", "child", "before", "after"]})),
+                    ("referenceCardId", string_schema("Parent for child placement or sibling for before and after placement.")),
+                    ("text", json!({"type": "string", "description": "Optional initial text. Markdown heading lines become card headings."})),
                 ],
-                &["documentPath", "parentCardId"],
-            ),
-        ),
-        tool(
-            TOOL_CREATE_SIBLING_BEFORE,
-            "Create an empty sibling card immediately before the given sibling.",
-            object_schema(
-                &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    ("siblingCardId", string_schema("Existing sibling card id.")),
-                ],
-                &["documentPath", "siblingCardId"],
-            ),
-        ),
-        tool(
-            TOOL_CREATE_SIBLING_AFTER,
-            "Create an empty sibling card immediately after the given sibling.",
-            object_schema(
-                &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    ("siblingCardId", string_schema("Existing sibling card id.")),
-                ],
-                &["documentPath", "siblingCardId"],
+                &["documentPath", "placement"],
             ),
         ),
         tool(
             TOOL_MOVE_CARD,
-            "Move a card before or after another card, reparenting it when needed.",
+            "Move a card and its descendants. Supply exactly one of beforeCardId, afterCardId, or parentCardId. A parent target appends the card as its last child.",
             object_schema(
                 &[
                     (
@@ -374,44 +333,24 @@ fn tool_definitions() -> Vec<Value> {
                         "beforeCardId",
                         json!({
                             "type": "string",
-                            "description": "Optional target card id to move before. Mutually exclusive with afterCardId."
+                            "description": "Reference card to move immediately before."
                         }),
                     ),
                     (
                         "afterCardId",
                         json!({
                             "type": "string",
-                            "description": "Optional target card id to move after. Mutually exclusive with beforeCardId."
+                            "description": "Reference card to move immediately after."
                         }),
                     ),
+                    ("parentCardId", string_schema("Destination parent. The card becomes its last child.")),
                 ],
                 &["documentPath", "cardId"],
             ),
         ),
         tool(
-            TOOL_WRAP_LEVEL_IN_PARENT,
-            "Create a new parent around a contiguous list of sibling cards.",
-            object_schema(
-                &[
-                    (
-                        "documentPath",
-                        path_schema("Absolute path to a .fable document."),
-                    ),
-                    (
-                        "cardIds",
-                        json!({
-                            "type": "array",
-                            "description": "Contiguous sibling card ids to wrap in their current order.",
-                            "items": { "type": "string" }
-                        }),
-                    ),
-                ],
-                &["documentPath", "cardIds"],
-            ),
-        ),
-        tool(
             TOOL_DELETE_CARD,
-            "Delete the card and its subtree. This cannot delete the last root card.",
+            "Delete a card and its descendants. Deleting the last root leaves an empty card tree.",
             object_schema(
                 &[
                     (
@@ -468,6 +407,10 @@ fn edit_manuscript_schema() -> Value {
         { "required": ["from", "to", "insert"] }
     ]);
     schema
+}
+
+fn read_format_schema() -> Value {
+    json!({ "type": "string", "enum": ["plainText", "richJson"] })
 }
 
 fn offset_schema(description: &str) -> Value {
@@ -591,10 +534,14 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == TOOL_GET_DOCUMENT)
             .expect("get document tool should exist");
-        let get_subtree = tools
+        let get_tree = tools
             .iter()
-            .find(|tool| tool["name"] == TOOL_GET_SUBTREE)
-            .expect("get subtree tool should exist");
+            .find(|tool| tool["name"] == TOOL_GET_TREE)
+            .expect("get tree tool should exist");
+        assert!(tools.iter().all(|tool| {
+            tool["name"] != "fablecraft_get_subtree"
+                && tool["name"] != "fablecraft_wrap_level_in_parent"
+        }));
         let set_card_text = tools
             .iter()
             .find(|tool| tool["name"] == TOOL_SET_CARD_TEXT)
@@ -605,8 +552,8 @@ mod tests {
             ".*\\.fable$"
         );
         assert_eq!(
-            get_subtree["inputSchema"]["required"],
-            json!(["documentPath"])
+            get_tree["inputSchema"]["required"],
+            json!(["documentPath", "format"])
         );
         assert!(set_card_text["description"]
             .as_str()
@@ -648,7 +595,11 @@ mod tests {
             .expect("structured content should be an object");
 
         assert_eq!(structured["cardCount"], Value::from(1));
-        assert_eq!(structured["rootCardIds"], json!([structured["rootCardId"]]));
+        assert_eq!(structured["tree"][0]["parentId"], Value::Null);
+        assert!(structured["tree"][0]["cardId"].is_string());
+        assert_eq!(structured["tree"][0]["depth"], 0);
+        assert!(structured.get("rootCardIds").is_none());
+        assert!(structured.get("rootCardId").is_none());
         assert!(response["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -670,98 +621,237 @@ mod tests {
     }
 
     #[test]
-    fn document_metadata_discovers_every_top_level_subtree_in_order() {
+    fn document_maps_every_card_and_tree_reads_use_the_same_fields_at_any_scope() {
         let path = temp_document_path("document-roots");
         DocumentRepository::create(path.clone()).unwrap();
         let initial = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
-        let middle = initial["rootCardId"].as_str().unwrap();
+        let middle = initial["tree"][0]["cardId"].as_str().unwrap();
         let last = call_tool(
             &path,
-            TOOL_CREATE_SIBLING_AFTER,
-            json!({"siblingCardId": middle}),
+            TOOL_CREATE_CARD,
+            json!({"placement": "after", "referenceCardId": middle}),
         );
         let first = call_tool(
             &path,
-            TOOL_CREATE_SIBLING_BEFORE,
-            json!({"siblingCardId": middle}),
+            TOOL_CREATE_CARD,
+            json!({"placement": "before", "referenceCardId": middle}),
         );
         let child = call_tool(
             &path,
-            TOOL_CREATE_CHILD,
-            json!({"parentCardId": last["cardId"]}),
+            TOOL_CREATE_CARD,
+            json!({"placement": "child", "referenceCardId": last["cardId"]}),
         );
         let grandchild = call_tool(
             &path,
-            TOOL_CREATE_CHILD,
-            json!({"parentCardId": child["cardId"]}),
+            TOOL_CREATE_CARD,
+            json!({"placement": "child", "referenceCardId": child["cardId"]}),
         );
+        assert_eq!(
+            call_tool(
+                &path,
+                TOOL_SET_CARD_TEXT,
+                json!({"cardId": grandchild["cardId"], "text": "Grandchild text"}),
+            )["status"],
+            "updated"
+        );
+        let mut editable =
+            EditableDocumentSnapshot::from(&DocumentRepository::load(path.clone()).unwrap());
+        let note_id = Uuid::new_v4().to_string();
+        let note_content = json!({
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [
+                {"type": "text", "marks": [{"type": "bold"}], "text": "Note text"}
+            ]}]
+        });
+        editable.notes.push(serde_json::from_value(json!({
+            "id": note_id,
+            "ownerId": grandchild["cardId"],
+            "contentJson": note_content.to_string(),
+            "anchor": null,
+        })).unwrap());
+        DocumentRepository::save(path.clone(), editable).unwrap();
 
         let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
-        let roots = metadata["rootCardIds"].as_array().unwrap();
         assert_eq!(
-            metadata["rootCardIds"],
-            json!([first["cardId"], middle, last["cardId"]])
+            metadata["tree"],
+            json!([
+                {"cardId": first["cardId"], "parentId": null, "depth": 0},
+                {"cardId": middle, "parentId": null, "depth": 0},
+                {"cardId": last["cardId"], "parentId": null, "depth": 0},
+                {"cardId": child["cardId"], "parentId": last["cardId"], "depth": 1},
+                {"cardId": grandchild["cardId"], "parentId": child["cardId"], "depth": 2},
+            ])
         );
-        assert_eq!(metadata["rootCardId"], roots[0]);
         assert_eq!(metadata["treeDepthCounts"], json!([3, 1, 1]));
 
-        let tree = call_tool(&path, TOOL_GET_SUBTREE, json!({}));
-        assert_eq!(
-            tree,
-            json!({
-                "rootCardId": null,
-                "cardCount": 5,
-                "entries": [
-                    {"card": {"id": first["cardId"], "parentId": null}, "depth": 0},
-                    {"card": {"id": middle, "parentId": null}, "depth": 0},
-                    {"card": {"id": last["cardId"], "parentId": null}, "depth": 0},
-                    {"card": {"id": child["cardId"], "parentId": last["cardId"]}, "depth": 1},
-                    {"card": {"id": grandchild["cardId"], "parentId": child["cardId"]}, "depth": 2},
-                ],
-            })
-        );
+        let tree = call_tool(&path, TOOL_GET_TREE, json!({"format": "plainText"}));
+        assert_eq!(tree["rootCardId"], Value::Null);
+        assert_eq!(tree["cardCount"], 5);
+        let entries = tree["entries"].as_array().unwrap();
+        let map = metadata["tree"].as_array().unwrap();
+        assert_eq!(entries.len(), map.len());
+        for (entry, node) in entries.iter().zip(map) {
+            let mut card = call_tool(
+                &path, TOOL_GET_CARD, json!({"cardId": node["cardId"], "format": "plainText"}),
+            );
+            assert!(card.get("content").is_none());
+            if node["cardId"] == grandchild["cardId"] {
+                let rich = call_tool(
+                    &path, TOOL_GET_CARD, json!({"cardId": node["cardId"], "format": "richJson"}),
+                );
+                assert!(rich.get("plainText").is_none());
+                assert_eq!(rich["content"]["type"], "doc");
+                let rich_note: Value = serde_json::from_str(rich["notes"][0]["contentJson"].as_str().unwrap()).unwrap();
+                assert_eq!(rich_note, note_content);
+                assert_eq!(card["notes"], json!([{
+                    "id": note_id,
+                    "ownerId": node["cardId"],
+                    "anchor": null,
+                    "plainText": "Note text",
+                }]));
+            }
+            card["depth"] = node["depth"].clone();
+            assert_eq!(entry, &card);
+        }
+        assert_eq!(entries[4]["plainText"], "Grandchild text");
+        assert_eq!(entries[2]["childCardIds"], json!([child["cardId"]]));
+        let branch = call_tool(&path, TOOL_GET_TREE, json!({"format": "plainText", "cardId": child["cardId"]}));
+        assert_eq!(branch["rootCardId"], child["cardId"]);
+        assert_eq!(branch["cardCount"], 2);
+        let mut expected = entries[3..].to_vec();
+        expected[0]["depth"] = json!(0);
+        expected[1]["depth"] = json!(1);
+        assert_eq!(branch["entries"], json!(expected));
         for invalid_id in [Value::Null, json!("  "), json!(123)] {
             let response = handle_request(json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
                 "params": {
-                    "name": TOOL_GET_SUBTREE,
-                    "arguments": {"documentPath": path, "cardId": invalid_id}
+                    "name": TOOL_GET_TREE,
+                    "arguments": {"documentPath": path, "cardId": invalid_id, "format": "plainText"}
                 }
             }))
             .unwrap();
             assert_eq!(response["error"]["code"], -32602);
         }
         assert_eq!(
-            call_tool(&path, TOOL_GET_SUBTREE, json!({"cardId": "missing"}))["code"],
+            call_tool(&path, TOOL_GET_TREE, json!({"format": "plainText", "cardId": "missing"}))["code"],
             "mcp_card_missing"
         );
 
-        let card_ids: Vec<Value> = roots
-            .iter()
-            .flat_map(|id| {
-                let subtree = call_tool(&path, TOOL_GET_SUBTREE, json!({"cardId": id}));
-                assert_eq!(&subtree["rootCardId"], id);
-                assert_eq!(subtree["entries"][0]["content"]["type"], "doc");
-                subtree["entries"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|entry| entry["card"]["id"].clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert_eq!(
-            card_ids,
-            vec![
-                first["cardId"].clone(),
-                json!(middle),
-                last["cardId"].clone(),
-                child["cardId"].clone(),
-                grandchild["cardId"].clone(),
-            ]
-        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn move_card_can_make_an_existing_root_the_parent_of_the_tree() {
+        let path = temp_document_path("move-under-parent");
+        DocumentRepository::create(path.clone()).unwrap();
+        let initial = DocumentRepository::load(path.clone()).unwrap();
+        let root = initial.cards[0].id.as_str();
+        let parent = call_tool(&path, TOOL_CREATE_CARD, json!({"placement": "root"}));
+        let parent_id = parent["cardId"].as_str().unwrap();
+        let last = call_tool(&path, TOOL_CREATE_CARD, json!({"placement": "root"}));
+        let last_id = last["cardId"].as_str().unwrap();
+        let child = call_tool(&path, TOOL_CREATE_CARD, json!({
+            "placement": "child", "referenceCardId": root
+        }));
+        let child_id = child["cardId"].as_str().unwrap();
+
+        assert_eq!(call_tool(&path, TOOL_MOVE_CARD, json!({
+            "cardId": root, "parentCardId": parent_id
+        })), json!({
+            "cardId": root, "targetCardId": parent_id, "placement": "child", "status": "moved"
+        }));
+        assert_eq!(call_tool(&path, TOOL_MOVE_CARD, json!({
+            "cardId": last_id, "parentCardId": parent_id
+        }))["status"], "moved");
+
+        let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
+        assert_eq!(metadata["tree"], json!([
+            {"cardId": parent_id, "parentId": null, "depth": 0},
+            {"cardId": root, "parentId": parent_id, "depth": 1},
+            {"cardId": child_id, "parentId": root, "depth": 2},
+            {"cardId": last_id, "parentId": parent_id, "depth": 1},
+        ]));
+        for (args, code) in [
+            (json!({"cardId": parent_id, "parentCardId": child_id}), "mcp_move_target_invalid"),
+            (json!({"cardId": parent_id, "parentCardId": parent_id}), "mcp_move_target_invalid"),
+            (json!({"cardId": root, "parentCardId": parent_id, "afterCardId": last_id}), "mcp_move_target_ambiguous"),
+            (json!({"cardId": root, "parentCardId": "missing"}), "mcp_card_missing"),
+        ] {
+            assert_eq!(call_tool(&path, TOOL_MOVE_CARD, args)["code"], code);
+        }
+        assert_eq!(call_tool(&path, TOOL_GET_DOCUMENT, json!({}))["revisionId"], metadata["revisionId"]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tree_pages_fit_the_payload_limit_and_pin_scope_format_and_revision() {
+        let path = temp_document_path("tree-pages");
+        DocumentRepository::create(path.clone()).unwrap();
+        let initial = DocumentRepository::load(path.clone()).unwrap();
+        let mut editable = EditableDocumentSnapshot::from(&initial);
+        let root = initial.cards[0].id.clone();
+        let text = "a".repeat(45 * 1024);
+        let rich_text = json!({
+            "type": "doc", "content": [{"type": "paragraph", "content": [
+                {"type": "text", "text": text}
+            ]}]
+        });
+        for index in 0..4 {
+            let mut card = initial.cards[0].clone();
+            card.id = Uuid::new_v4().to_string();
+            card.parent_id = Some(root.clone());
+            card.order_index = index;
+            editable.contents.push(fablecraft_lib::storage::CardContentRecord {
+                card_id: card.id.clone(),
+                content_json: rich_text.to_string(),
+            });
+            editable.cards.push(card);
+        }
+        let ids = editable.cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
+        let revision = DocumentRepository::save(path.clone(), editable).unwrap().revision_id;
+
+        let first = call_tool(&path, TOOL_GET_TREE, json!({"format": "plainText", "cardId": root}));
+        let cursor = &first["nextCursor"];
+        assert!(cursor.is_object());
+        assert_eq!(first["cardCount"], 5);
+        assert_eq!(first["revisionId"], revision);
+        for args in [
+            json!({"format": "richJson", "cardId": root, "cursor": cursor}),
+            json!({"format": "plainText", "cursor": cursor}),
+            json!({"format": "plainText", "cardId": root, "pageSize": 0}),
+        ] {
+            assert_eq!(call_tool(&path, TOOL_GET_TREE, args)["code"], "mcp_invalid_arguments");
+        }
+        let mut page = first.clone();
+        let mut seen = Vec::new();
+        loop {
+            let entries = page["entries"].as_array().unwrap();
+            assert!(!entries.is_empty());
+            for entry in entries {
+                seen.push(entry["card"]["id"].as_str().unwrap().to_string());
+            }
+            if page["nextCursor"].is_null() {
+                break;
+            }
+            page = call_tool(&path, TOOL_GET_TREE, json!({
+                "format": "plainText", "cardId": root, "cursor": page["nextCursor"]
+            }));
+        }
+        assert_eq!(seen, ids);
+        let rich_page = call_tool(&path, TOOL_GET_TREE, json!({
+            "format": "richJson", "cardId": ids[1], "pageSize": 1
+        }));
+        assert_eq!(rich_page["entries"][0]["content"], rich_text);
+        assert!(rich_page["entries"][0].get("plainText").is_none());
+        assert!(rich_page["nextCursor"].is_null());
+
+        call_tool(&path, TOOL_SET_CARD_TEXT, json!({"cardId": root, "text": "Updated"}));
+        assert_eq!(call_tool(&path, TOOL_GET_TREE, json!({
+            "format": "plainText", "cardId": root, "cursor": cursor
+        }))["code"], "stale_document_revision");
         fs::remove_file(path).unwrap();
     }
 
@@ -807,11 +897,19 @@ mod tests {
             json!({"wordCount": 4, "characterCount": 11})
         );
         assert_eq!(metadata["revisionId"], revision);
+        let full_text = call_tool(&path, TOOL_GET_MANUSCRIPT, json!({"format": "plainText"}));
+        assert_eq!(full_text["text"], "A 😀\nB\nTail");
+        assert_eq!(full_text["nextStartChar"], Value::Null);
+        assert_eq!(
+            call_tool(&path, TOOL_GET_MANUSCRIPT, json!({"format": "richJson", "startChar": 0}))["code"],
+            "mcp_invalid_arguments"
+        );
 
         let read = call_tool(
             &path,
             TOOL_GET_MANUSCRIPT,
             json!({
+                "format": "plainText",
                 "revisionId": revision, "startChar": 2, "endChar": 9
             }),
         );
@@ -848,13 +946,14 @@ mod tests {
                 &path,
                 TOOL_GET_MANUSCRIPT,
                 json!({
+                "format": "plainText",
                     "revisionId": revision, "startChar": 0, "endChar": 1
                 })
             )["code"],
             "stale_document_revision"
         );
 
-        let full = call_tool(&path, TOOL_GET_MANUSCRIPT, json!({}));
+        let full = call_tool(&path, TOOL_GET_MANUSCRIPT, json!({"format": "richJson"}));
         let manuscript = &full["manuscript"];
         let content: Value =
             serde_json::from_str(manuscript["contentJson"].as_str().unwrap()).unwrap();
@@ -888,6 +987,7 @@ mod tests {
                 &path,
                 TOOL_GET_MANUSCRIPT,
                 json!({
+                "format": "plainText",
                     "revisionId": deleted["revisionId"], "startChar": 9, "endChar": 10
                 })
             )["text"],
@@ -914,6 +1014,10 @@ mod tests {
         );
         DocumentRepository::save(path.clone(), editable).unwrap();
 
+        let child = call_tool(&path, TOOL_CREATE_CARD, json!({
+            "placement": "child", "referenceCardId": initial.cards[0].id
+        }));
+        assert_eq!(child["status"], "created");
         let deleted = call_tool(
             &path,
             TOOL_DELETE_CARD,
@@ -923,12 +1027,11 @@ mod tests {
 
         let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
         assert_eq!(metadata["cardCount"], 0);
-        assert_eq!(metadata["rootCardId"], Value::Null);
-        assert_eq!(metadata["rootCardIds"], json!([]));
+        assert_eq!(metadata["tree"], json!([]));
         assert_eq!(metadata["treeDepthCounts"], json!([]));
         assert_eq!(
-            call_tool(&path, TOOL_GET_SUBTREE, json!({})),
-            json!({"rootCardId": null, "cardCount": 0, "entries": []})
+            call_tool(&path, TOOL_GET_TREE, json!({"format": "plainText"})),
+            json!({"rootCardId": null, "cardCount": 0, "entries": [], "revisionId": metadata["revisionId"], "nextCursor": null})
         );
         assert_eq!(
             metadata["manuscript"],
@@ -946,13 +1049,25 @@ mod tests {
         let read = call_tool(
             &path,
             TOOL_GET_MANUSCRIPT,
-            json!({"revisionId": edited["revisionId"], "startChar": 0, "endChar": 5}),
+            json!({"format": "plainText", "revisionId": edited["revisionId"], "startChar": 0, "endChar": 5}),
         );
         assert_eq!(read["text"], "Prose");
         assert!(DocumentRepository::load(path.clone())
             .unwrap()
             .cards
             .is_empty());
+        let created = call_tool(&path, TOOL_CREATE_CARD, json!({
+            "placement": "root", "text": "# New root"
+        }));
+        assert_eq!(created["status"], "created");
+        assert_eq!(created["parentCardId"], Value::Null);
+        let card = call_tool(&path, TOOL_GET_CARD, json!({
+            "cardId": created["cardId"], "format": "richJson"
+        }));
+        assert_eq!(card["content"]["content"][0]["type"], "heading");
+        let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
+        assert_eq!(metadata["revisionId"], created["revisionId"]);
+        assert_eq!(metadata["manuscript"]["wordCount"], 1);
         fs::remove_file(path).unwrap();
     }
 
@@ -980,7 +1095,7 @@ mod tests {
         let metadata = call_tool(&path, TOOL_GET_DOCUMENT, json!({}));
         let end = metadata["manuscript"]["characterCount"].as_u64().unwrap();
         assert_eq!(
-            call_tool(&path, TOOL_GET_MANUSCRIPT, json!({}))["code"],
+            call_tool(&path, TOOL_GET_MANUSCRIPT, json!({"format": "richJson"}))["code"],
             "mcp_payload_too_large"
         );
 
@@ -991,6 +1106,7 @@ mod tests {
                 &path,
                 TOOL_GET_MANUSCRIPT,
                 json!({
+                "format": "plainText",
                     "revisionId": metadata["revisionId"], "startChar": start, "endChar": end
                 }),
             );

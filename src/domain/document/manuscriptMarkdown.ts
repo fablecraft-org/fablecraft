@@ -1,3 +1,4 @@
+import { WebLink } from "../../components/webLinkMark";
 import { getSchema, type JSONContent } from "@tiptap/core";
 import type { Schema } from "@tiptap/pm/model";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -6,7 +7,7 @@ import { MarkdownParser, MarkdownSerializer, defaultMarkdownSerializer } from "p
 import { EMPTY_EDITOR_DOCUMENT_JSON } from "./editorDocument";
 
 export function proseExtensions() {
-  return [StarterKit.configure({ undoRedo: false, trailingNode: false, link: { openOnClick: false } })];
+  return [StarterKit.configure({ undoRedo: false, trailingNode: false, link: false }), WebLink];
 }
 
 export const manuscriptSchema = getSchema(proseExtensions());

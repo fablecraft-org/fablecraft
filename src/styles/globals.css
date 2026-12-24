@@ -153,6 +153,67 @@ code {
   text-decoration: underline;
 }
 
+.fc-editor a.fc-web-link[data-preview] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-block: 0.35rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--fc-color-border);
+  border-radius: 0.65rem;
+  position: relative;
+  color: var(--fc-color-muted);
+  font-size: 0.83em;
+  line-height: 1.4;
+  white-space: normal;
+  text-decoration: none;
+}
+
+.fc-editor a.fc-web-link[data-preview][data-image] {
+  padding-right: calc(25% + 0.9rem);
+  min-height: 6rem;
+  justify-content: center;
+}
+
+.fc-editor a.fc-web-link[data-preview]::before {
+  order: -2;
+  content: attr(data-title);
+  font-weight: 600;
+  color: var(--fc-color-text);
+  font-size: 1.14em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fc-editor a.fc-web-link[data-description]::after {
+  content: attr(data-description);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  order: -1;
+}
+
+.fc-editor a.fc-web-link[data-image] > span::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 25%;
+  border-radius: 0 0.6rem 0.6rem 0;
+  background: var(--fc-preview-image) center / cover no-repeat;
+}
+
+.fc-editor a.fc-web-link[data-preview] > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fc-editor a.fc-web-link[data-preview]:is(:hover, :focus-visible) {
+  background-color: var(--fc-color-surface-strong);
+}
+
 .fc-preview > * {
   margin: 0;
 }

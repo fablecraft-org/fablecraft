@@ -82,7 +82,7 @@ pub fn read_open_document_sessions() -> AppResult<OpenDocumentSessionFile> {
         )
     })?;
 
-    Ok(prune_missing_document_sessions(session_file))
+    Ok(prune_inactive_document_sessions(session_file))
 }
 
 fn write_open_document_sessions(session_file: &OpenDocumentSessionFile) -> AppResult<()> {
@@ -105,13 +105,56 @@ fn current_time_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn prune_missing_document_sessions(
+fn prune_inactive_document_sessions(
     mut session_file: OpenDocumentSessionFile,
 ) -> OpenDocumentSessionFile {
     session_file
         .open_documents
-        .retain(|session| is_existing_fable_document(&session.document_path));
+        .retain(|session| {
+            process_may_be_alive(session.process_id)
+                && is_existing_fable_document(&session.document_path)
+        });
     session_file
+}
+
+#[cfg(unix)]
+fn process_may_be_alive(process_id: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(process_id) else {
+        return false;
+    };
+    if pid == 0 {
+        return false;
+    }
+
+    // Signal zero checks for the process without signaling it. Keep entries
+    // when the OS denies inspection, as it can for another sandboxed app.
+    (unsafe { libc::kill(pid, 0) == 0 })
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
+fn process_may_be_alive(process_id: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if process_id == 0 {
+        return false;
+    }
+
+    // Open a query-only handle. Keep entries when the OS denies inspection.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
+        if process.is_null() {
+            return std::io::Error::last_os_error().raw_os_error()
+                != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        let mut exit_code = 0;
+        let queried = GetExitCodeProcess(process, &mut exit_code) != 0;
+        CloseHandle(process);
+        !queried || exit_code == STILL_ACTIVE as u32
+    }
 }
 
 fn is_existing_fable_document(path: &str) -> bool {
@@ -124,13 +167,29 @@ fn is_existing_fable_document(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        prune_missing_document_sessions, OpenDocumentSession, OpenDocumentSessionFile, MAIN_SLOT_ID,
+        process_may_be_alive, prune_inactive_document_sessions, OpenDocumentSession,
+        OpenDocumentSessionFile, MAIN_SLOT_ID,
     };
     use std::fs;
+    use std::process::{Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn pruning_sessions_drops_missing_document_paths() {
+    fn process_check_detects_an_exited_child() {
+        assert!(process_may_be_alive(std::process::id()));
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        drop(child);
+        assert!(!process_may_be_alive(pid));
+    }
+
+    #[test]
+    fn pruning_sessions_drops_dead_processes_and_invalid_document_paths() {
         let existing_path = unique_temp_path("existing", "fable");
         let missing_path = unique_temp_path("missing", "fable");
         let non_fable_path = unique_temp_path("notes", "txt");
@@ -141,13 +200,17 @@ mod tests {
         let session_file = OpenDocumentSessionFile {
             open_documents: vec![
                 test_session("existing", existing_path.to_string_lossy().as_ref()),
+                OpenDocumentSession {
+                    process_id: 0,
+                    ..test_session("dead", existing_path.to_string_lossy().as_ref())
+                },
                 test_session("missing", missing_path.to_string_lossy().as_ref()),
                 test_session("text", non_fable_path.to_string_lossy().as_ref()),
             ],
             updated_at_ms: 123,
         };
 
-        let pruned = prune_missing_document_sessions(session_file);
+        let pruned = prune_inactive_document_sessions(session_file);
 
         assert_eq!(pruned.open_documents.len(), 1);
         assert_eq!(pruned.open_documents[0].document_id, "existing");
@@ -161,7 +224,7 @@ mod tests {
         OpenDocumentSession {
             document_id: document_id.to_string(),
             document_path: document_path.to_string(),
-            process_id: 1,
+            process_id: std::process::id(),
             slot_id: MAIN_SLOT_ID.to_string(),
             updated_at_ms: 123,
         }

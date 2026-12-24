@@ -1,5 +1,5 @@
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import Link from "@tiptap/extension-link";
+import { WebLink, confirmWebPreview } from "./webLinkMark";
 import Placeholder from "@tiptap/extension-placeholder";
 import StarterKit from "@tiptap/starter-kit";
 import { Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -9,18 +9,11 @@ import { trimTrailingEmptyParagraphs } from "../domain/document/content";
 import { EMPTY_EDITOR_DOCUMENT_JSON } from "../domain/document/editorDocument";
 import type { SplitCardContent } from "../domain/document/split";
 import { listenForFrontendMenuActions } from "../lib/nativeMenu";
-import { openWebLink, webLinkHref } from "../lib/webLinks";
 import { CardLinkNode, convertTypedCardLink } from "./cardLinkNode";
 import { CARD_LINK_NODE } from "../domain/document/cardLinks";
 import { PassageAnchorMark } from "./passageAnchorMark";
 import { PASSAGE_ANCHOR_MARK } from "../domain/document/passageAnchors";
 import { HistoryAdditions, showHistoryAdditions, type HistoryTextRange } from "./historyAdditions";
-
-const CardProseLink = Link.extend({ inclusive: false }).configure({
-  linkOnPaste: false,
-  openOnClick: false,
-  HTMLAttributes: { class: "fc-web-link" },
-});
 
 interface CardEditorProps {
   onFinishNote?: () => void;
@@ -305,14 +298,6 @@ export function CardEditor({
         compositionend(view) { delete view.dom.dataset.editorComposing; return false; },
         click(_, event) {
           if (!(event.target instanceof Element)) return false;
-          const link = event.target.closest("a.fc-web-link");
-          if (link) {
-            event.preventDefault();
-            event.stopPropagation();
-            const href = webLinkHref(link.getAttribute("href"));
-            if (href) openWebLink(href);
-            return true;
-          }
           const childId = event.target.closest<HTMLElement>("[data-fc-child-id]")?.dataset.fcChildId;
           if (!childId || !onOpenAnchoredChild) return false;
           event.preventDefault();
@@ -320,11 +305,6 @@ export function CardEditor({
           onOpenAnchoredChild(childId);
           return true;
         },
-      },
-      handlePaste(view, event) {
-        if (readOnly || view.state.selection.empty) return false;
-        const href = webLinkHref(event.clipboardData?.getData("text/plain").trim());
-        return href ? editorRef.current?.commands.setLink({ href }) ?? false : false;
       },
       transformPasted(slice) {
         // Rich-text paste copies prose, never a reference into the source tree.
@@ -369,6 +349,8 @@ export function CardEditor({
 
           return true;
         }
+
+        if (!isTabHeld() && confirmWebPreview(currentEditor.view, event)) return true;
 
         if (onFinishNote) {
           if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -612,7 +594,7 @@ export function CardEditor({
       },
     },
     extensions: [
-      CardProseLink,
+      WebLink,
       HistoryAdditions,
       PassageAnchorMark,
       CardLinkNode.configure({

@@ -122,6 +122,47 @@ describe("CardEditor keyboard behavior", () => {
     await act(async () => { root.unmount(); });
   });
 
+  it("confirms a standalone pasted link on Enter and continues in a fresh paragraph", async () => {
+    const url = "https://example.com/article";
+    const { container, props, root } = renderEditor({ contentJson: contentJsonForPlainText("") });
+    await act(async () => { root.render(<CardEditor {...props} />); });
+    const { editor } = container.querySelector(".ProseMirror") as HTMLElement & { editor: Editor };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", url);
+    await act(async () => {
+      editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+    });
+    expect(container.querySelector("a")?.textContent).toBe(url);
+    expect(container.querySelector("[data-preview]")).toBeNull();
+    await act(async () => {
+      editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", cancelable: true }));
+    });
+    expect(container.querySelector("a[data-preview]")?.getAttribute("href")).toBe(url);
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.selection.$from.index(0)).toBe(1);
+    await act(async () => { editor.commands.insertContent("Next"); });
+    expect(editor.state.doc.lastChild?.firstChild?.marks).toHaveLength(0);
+    await act(async () => { root.render(<CardContentPreview contentJson={JSON.stringify(editor.getJSON())} />); });
+    expect(container.querySelector("a[data-preview]")?.textContent).toBe(url);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("keeps the link inline if prose is added before Enter", async () => {
+    const { container, props, root } = renderEditor({ contentJson: contentJsonForPlainText("") });
+    await act(async () => { root.render(<CardEditor {...props} />); });
+    const { editor } = container.querySelector(".ProseMirror") as HTMLElement & { editor: Editor };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "https://example.org");
+    await act(async () => {
+      editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+      editor.commands.insertContent(" and more");
+      editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", cancelable: true }));
+    });
+    expect(container.querySelector("a")?.textContent).toBe("https://example.org");
+    expect(container.querySelector("[data-preview]")).toBeNull();
+    await act(async () => { root.unmount(); });
+  });
+
   it("opens a saved web link from a preview without triggering the containing card", async () => {
     const url = "https://example.com/article";
     const { container, props, root } = renderEditor({
